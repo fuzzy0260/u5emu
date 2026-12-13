@@ -849,7 +849,7 @@ class Machine:
         uc.mem_map(RETTRAP & 0xFFFFF000, 0x1000)
         self.t = 0; self.events = []; self.seq = 0
         self.pending = set(); self.last_irq = None; self.irq_count = collections.Counter()
-        self.halt = None; self.wfi_hit = False; self.tick_on = False
+        self.halt = None; self.wfi_hit = False; self.tick_on = False; self.idle_insns = 0
         self.poll = collections.Counter(); self.block = collections.Counter()
         self.dma_log = []; self.lcd_log = []; self.nand_ecc_reads = 0; self.aux_size = 19
         self.wfi_addrs = set(); self.sctlr_addrs = set(); self.tlb_addrs = set()
@@ -1188,7 +1188,7 @@ class Machine:
                     self.t += 1
                 elif not self.pending:
                     if not self.events: self.halt = 'WFI with nothing scheduled'; break
-                    self.t = max(self.t + 1, self.events[0][0])
+                    nt = max(self.t + 1, self.events[0][0]); self.idle_insns += nt - self.t; self.t = nt
             else:
                 self.t += n
             if stop_when and stop_when(self): break

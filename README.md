@@ -26,16 +26,17 @@
 **알려진 문제**: 칩 내장 ROM의 샘플레이트 변환기는 구현하지 않고, DAC를 곡의 샘플레이트로 돌려 우회합니다
 (`U5_SRC_BYPASS=0`이면 끔). 키음 파일을 읽지 못한다는 오류(`cmp_beep_ReadFile: ERROR`)가 로그에 나옵니다.
 
-**속도**: 부팅 구간은 실제 시간으로 약 46초 걸립니다(Unicorn 약 8 MIPS). 부팅 뒤에는 실시간보다 빠릅니다.
-실험은 스냅샷에서 이어 하면 몇 초면 됩니다.
+**속도**: 부팅 구간은 실제 시간으로 약 46초 걸립니다(Unicorn 약 8 MIPS). 부팅 뒤 메뉴 화면은 실시간보다 빠르지만,
+음악 재생 중에는 실제 속도의 약 45%입니다(MP3 디코딩 때문). 실험은 스냅샷에서 이어 하면 몇 초면 됩니다.
 
 ## 준비물
 
 - Windows, Python 3.12
 - Python 패키지:
   ```powershell
-  python -m pip install unicorn capstone keystone-engine pillow numpy
+  python -m pip install unicorn capstone keystone-engine pillow numpy sounddevice
   ```
+  (`sounddevice`는 실시간 창의 소리용입니다. 없어도 소리만 빠지고 동작합니다.)
 - 업데이트 파일 `YP-U5.ROM` (1.57 KR)과 기기에서 USB로 복사한 사용자 데이터 폴더
 
 폴더 구성 (저장소는 `emu/`):
@@ -115,6 +116,23 @@ python -I -u u5player.py press ..\data\menu.snap ok wait:1500 down down ok
 - 재생 화면 스냅샷에서는 `ok`로 재생/일시정지, `up`/`down`으로 볼륨, `back`으로 곡 목록입니다.
 - 여러 장을 한 장으로 모아 보기: `python -I sheet.py ..\screens\run` → `screens\run\sheet.png`
 
+## 직접 조작해 보기: 실시간 창 (`u5gui.py`)
+
+OLED 화면, 버튼, 소리가 있는 창입니다. 스냅샷에서 바로 시작합니다.
+
+```powershell
+python -I u5gui.py                          # 기본: ..\data\nowplaying.snap (재생 화면)
+python -I u5gui.py ..\data\menu.snap        # 다른 스냅샷으로 시작
+```
+
+- 키: 방향키 = 위/아래/왼/오, Enter 또는 Space = OK, Esc 또는 Backspace = 뒤로, M 또는 Tab = …/녹음,
+  F5 = 스냅샷 저장(`data\gui_save.snap`). 키를 누르고 있으면 버튼을 누르고 있는 것이라 길게 누르기도 됩니다.
+  창의 버튼은 마우스로도 같은 방식으로 눌립니다.
+- 아래 줄에 가상 시간, **속도**(가상 1초 / 실제 1초), 오디오 샘플레이트가 나옵니다. 속도가 100%보다 낮으면 에뮬레이터가
+  실제 기기보다 느린 것이라 화면이 굼뜨고 소리가 끊깁니다. **현재 음악 재생 중에는 약 40~50%**입니다(메뉴처럼 가벼운 화면은 100%).
+- 소리는 `sounddevice`로 냅니다(`python -m pip install sounddevice`). 슬라이더는 PC 쪽 음량이고, 드라이브는 휘발 모드라
+  디스크에 아무것도 쓰지 않습니다.
+
 ## 환경 변수
 
 | 변수 | 뜻 |
@@ -136,6 +154,7 @@ python -I -u u5player.py press ..\data\menu.snap ok wait:1500 down down ok
 | `tools/panel.py` | OLED 데이터 → 128×64 이미지, 프레임 기록 |
 | `tools/snapshot.py` | 머신 전체 상태 저장/복원 |
 | `tools/u5player.py` | 부팅·버튼 입력·화면 저장 CLI |
+| `tools/u5gui.py` | 실시간 창: 화면 + 버튼(키보드/마우스) + 소리 |
 | `tools/sb_unpack.ps1` | SB2 펌웨어 복호화와 섹션 추출 |
 | `tools/make_vhd.py`, `verify_vhd.py`, `format_fat.py` | FAT32 VHD 만들기·검증, 숨김 드라이브 포맷 |
 | `tools/test_rom_native.py` | 네이티브 ROM 함수를 Python 기준값과 무작위 대조 |
