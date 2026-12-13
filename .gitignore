@@ -1,0 +1,20 @@
+# Samsung firmware and anything decrypted from it: not ours to distribute
+*.sb
+*.ROM
+*.rom
+decrypted/
+decrypted_157/
+
+# personal data: drive images, music DB, recordings
+data/
+*.vhd
+*.bin
+
+# machine snapshots hold firmware memory
+*.snap
+
+# generated output
+screens/
+*.log
+__pycache__/
+*.pyc
