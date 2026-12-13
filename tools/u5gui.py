@@ -39,6 +39,7 @@ class Audio:
     def __init__(self):
         self.buf = bytearray(); self.lock = threading.Lock()
         self.rate = 0; self.stream = None; self.gain = 0.5; self.error = None
+        self.playing = False; self.prefill = 0
         try:
             import sounddevice; self.sd = sounddevice
         except Exception as e:
@@ -52,6 +53,8 @@ class Audio:
                 del self.buf[:len(self.buf) - rate * 2]
     def _open(self, rate):
         self.close(); self.rate = rate
+        with self.lock: self.buf.clear(); self.playing = False
+        self.prefill = int(rate * 0.6) * 4
         try:
             self.stream = self.sd.RawOutputStream(samplerate=rate, channels=2, dtype='int16',
                                                   blocksize=1024, callback=self._cb)
@@ -59,9 +62,15 @@ class Audio:
         except Exception as e:
             self.error = f'audio output failed: {e}'; self.sd = None
     def _cb(self, out, frames, t, status):
+        # When the emulator runs slower than real time the data arrives in bursts. Playing every scrap as
+        # it comes gates the sound a thousand times a second, which is heard as noise. So wait until about
+        # 0.6 s is queued, play it through, and on running dry go silent until it has refilled.
         need = frames * 4
         with self.lock:
-            chunk = bytes(self.buf[:need]); del self.buf[:need]
+            if not self.playing and len(self.buf) >= self.prefill: self.playing = True
+            if self.playing and len(self.buf) < need: self.playing = False
+            chunk = b''
+            if self.playing: chunk = bytes(self.buf[:need]); del self.buf[:need]
         if self.gain != 1.0 and chunk:
             chunk = (np.frombuffer(chunk, '<i2') * self.gain).astype('<i2').tobytes()
         out[:len(chunk)] = chunk
