@@ -577,3 +577,15 @@ Checks to do when work resumes (cheap first): look at `cmp_beep_ReadFile` in the
 error vanish? then it is the SRC/mixer, hypothesis 1/2); log `rom_calls[33/34]` and the descriptor at 0x356FC when a 44.1 kHz
 track starts; read Recovery.pdf for the AUI location; implement ROM #33/#34 (rate conversion, including mono->stereo) and then
 remove the 48 kHz bypass.
+
+## Planned next work (queued by the user, not started; do it only when asked)
+1. **Power button** (PSWITCH, not modelled yet): power-off must save the user settings. After power-off and power-on again the
+   settings are kept, but the **splash screen passes far too fast** on the next boot - check the boot timing / splash delay
+   path (timers or a tick the firmware waits on) once the power button exists.
+2. **"..."/record button**: has never worked since the beginning. Short press = user function, long press = record. Check the
+   LRADC ladder value for it (button 0) and how the firmware tells short from long press.
+3. **Sample-rate conversion** (ROM #33/#34, incl. 22.05 kHz mono -> stereo), then drop the 48 kHz bypass in `audio_stream_rate`.
+4. **Revive AUI**: the files are copied into the hidden drive at boot (drive2.ovl holds 347 WAV headers), but the beeps are
+   silent; depends on item 3 and on the mixer path (#28). Also check 44.1 kHz tracks after AUI (see the section above).
+5. Others already listed: DAC volume / mute / DAC-off, track-info module for Android media control, Android host port,
+   cold-boot first-run persistence, README update for `u5app.py`.
