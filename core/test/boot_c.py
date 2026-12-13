@@ -119,6 +119,17 @@ def main():
         m.run(step)
     wall = time.perf_counter() - t0
     m.panel.flush()
+    # remaining args: key names / ladder steps (optionally name*hold_ms) or wait:ms; a screenshot after each
+    names = {'up': 3, 'down': 4, 'left': 2, 'right': 1, 'ok': 5, 'back': 6, 'more': 0}
+    MS = TPS // 1000
+    for i, k in enumerate(args[1:]):
+        if k.startswith('wait:'): m.run(int(k[5:]) * MS)
+        else:
+            name, _, hold = k.partition('*'); step = names.get(name, int(name) if name.isdigit() else 5)
+            hold = int(hold or 150)
+            m.lib.u5m_press(m.m, step, m.t + MS, hold * MS); m.run((hold + 700) * MS)
+        m.panel.flush()
+        if m.panel.frames: panel.to_image(m.panel.frames[-1]).save(os.path.join(out, f'{i + 1:02d}_{k.replace(":", "-").replace("*", "x")}.png'))
     print(f'virtual {m.t / TPS:.3f}s in {wall:.2f}s wall ({m.t / TPS / wall * 100:.0f}% of real time); halt={m.halt()}')
     print('stats', m.stats(), 'writes', m.writes, 'irq28', m.lib.u5m_irq_count(m.m, 28))
     if m.panel.frames:
