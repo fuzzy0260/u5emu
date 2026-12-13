@@ -444,3 +444,18 @@ DACSRR로 Fs 계산(6MHz*BASEMULT/(8*(HOLD+1)*(INT+FRAC/8196))). 재생된 PCM�
 - Auto→0(장르별 0x184D78), Normal→0, Studio→1, Rock→2, R&B→7, Dance→8, Concert Hall→9, myDNSe→10. 3~6(Classic/Jazz/Ballad/Club)은 Auto 전용.
 - myDNSe: EQ = 메뉴 값(-10..+10)+12 (0x16CA74), 3D/Bass 메뉴 0..4 (0x16DB54~).
 - 상세와 플러그인 = E:\00_WORKS\AI\DNSe\README.md.
+
+
+## C 코어 1단계: CPU (2026-12-13)
+
+`core/u5cpu.c` (+ `u5cpu.h`): ARM926EJ-S(ARMv5TE) ARM+Thumb 인터프리터, CP15, MMU/TLB(섹션·큰/작은/아주작은 페이지, 도메인, AP), IRQ/abort/undef/SWI 예외, 모드별 레지스터 뱅크. 순수 C99, libc 입출력 없음. RAM 영역과 MMIO/HLE 콜백은 호스트가 넘김. 빌드: `core\build.bat` (MSVC x64 -> `core\build\u5core.dll`, 테스트용).
+
+검증: `core/test/cpu_fuzz.py arm|thumb [횟수] [seed]` - 랜덤 명령 1개를 같은 레지스터·메모리로 C 코어와 Unicorn에 넣고 레지스터·CPSR·메모리 비교.
+- ARM 3만회, Thumb 3만회: 정의된 인코딩은 일치. 남은 불일치는 모두 하드웨어와 비교할 수 없는 경우.
+  - Unicorn이 UNPREDICTABLE 인코딩(SBZ 필드 위반, PC 베이스 write-back 등)을 undef 처리.
+  - Unicorn(QEMU)은 정렬 안 된 LDR/STR을 그대로 접근, ARM926은 LDR 회전·STR 정렬 -> 코어는 ARM926 쪽을 따름(하네스는 그런 시도를 건너뜀).
+  - Unicorn ARM926 모델이 Thumb-2(CBZ/IT/32비트)를 실행함. 실제 ARM926은 undef.
+- 하네스 주의: Unicorn은 코드 바이트를 바꿔도 번역 캐시를 비우지 않아 `ctl_flush_tb()` 필수, 예외 후엔 상태가 오염돼 Uc를 새로 만들어야 함.
+
+의도적 차이/미구현: FCSE(PID) 주소 변환, 정렬 폴트(SCTLR.A), 캐시·쓰기버퍼(전부 no-op), 데이터 abort FAR는 접근 주소(Python 쪽 근사와 다를 수 있음), MCRR/MRRC·코프로세서 0~14는 undef.
+다음: 펌웨어 부팅 하네스(`core/` 호스트 + MMIO)와 Unicorn 트레이스 비교.
