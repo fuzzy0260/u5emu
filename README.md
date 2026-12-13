@@ -16,13 +16,15 @@
 | 저장장치 (드라이브 계층 HLE + FAT VHD) | 완료. 한글 파일명 포함 262개 파일 검증 |
 | 음악 DB 생성 | 완료 (펌웨어가 직접 생성) |
 | 화면 (128×64 4비트 흑백 OLED) | 완료. PNG/GIF로 저장 |
-| 버튼 7개 (LRADC 저항 사다리) | 동작. `…/녹음`은 반응 미확인 |
+| 버튼 7개 (LRADC 저항 사다리) | 동작. 짧게/길게/반복 구분. `…/녹음`은 반응 미확인 |
+| 타이머 (TIMROT, OS 틱) | 완료. 펌웨어가 직접 10 ms 틱을 설정 |
+| 첫 실행 설정 → 재생 화면 | 완료. 재생/일시정지 표시까지 |
 | 전원/잠금 버튼 | 미구현 |
 | 소리 출력 (AUDIOOUT) | 미구현 |
 | 실시간 조작 창 | 미구현 (지금은 키 순서를 미리 정해 실행) |
 
-**알려진 문제**: 실제 칩 ID(STMP3770)로 바꾼 뒤 첫 실행 설정의 이름 화면에서 OK가 확정되지 않습니다.
-`U5_CHIPID=0`으로 실행하면 넘어가지만 대신 부팅이 크게 느려집니다. 자세한 내용은 NOTES.md "Phase 5-2".
+**알려진 문제**: 재생 시간이 00:00:00에서 움직이지 않습니다(오디오 출력 미구현). 키음 파일을 읽지 못한다는
+오류(`cmp_beep_ReadFile: ERROR`)가 로그에 나옵니다.
 
 **속도**: 부팅 구간은 실제 시간으로 약 46초 걸립니다(Unicorn 약 8 MIPS). 부팅 뒤에는 실시간보다 빠릅니다.
 실험은 스냅샷에서 이어 하면 몇 초면 됩니다.
@@ -102,11 +104,14 @@ python -I -u u5player.py press ..\data\menu.snap ok wait:1500 down down ok
 
 - 결과 화면은 `screens\run\`에 `start.png`, `01_ok.png`, … 로 저장됩니다.
 - 키 이름: `up` `down` `left` `right` `ok` `back` `more`(…/녹음, 미확인). 숫자 0~6(사다리 단계)도 됩니다.
-- `ok*500`: 500ms 동안 누름(기본 150ms). `wait:1000`: 1초 기다림.
-- 끝난 상태를 새 스냅샷으로 저장하려면 `U5_SAVE`를 지정합니다:
+- `ok*500`: 500ms 동안 누름(기본 150ms, 짧게 누름). 약 0.4초 넘게 누르면 길게 누름으로, 이후 자동 반복됩니다.
+  `wait:1000`: 1초 기다림.
+- 끝난 상태를 새 스냅샷으로 저장하려면 `U5_SAVE`를 지정합니다. 예: 첫 실행 설정(캐릭터 → 이름 → AUI 안내)을
+  지나 재생 화면에서 저장(AUI 안내는 OK를 두 번 눌러야 닫힙니다):
   ```powershell
-  $env:U5_SAVE='..\data\player.snap'; python -I -u u5player.py press ..\data\menu.snap ok wait:2000; Remove-Item Env:U5_SAVE
+  $env:U5_SAVE='..\data\nowplaying.snap'; python -I -u u5player.py press ..\data\menu.snap wait:500 ok wait:2500 ok wait:9000 ok wait:1000 ok wait:8000; Remove-Item Env:U5_SAVE
   ```
+- 재생 화면 스냅샷에서는 `ok`로 재생/일시정지, `up`/`down`으로 볼륨, `back`으로 곡 목록입니다.
 - 여러 장을 한 장으로 모아 보기: `python -I sheet.py ..\screens\run` → `screens\run\sheet.png`
 
 ## 환경 변수

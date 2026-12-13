@@ -253,7 +253,7 @@ i.MX23 기준 추정 역할. STMP3770은 일부 다를 수 있음 — 추후 레
 - 전원/잠금은 사다리에 없음 → POWER PSWITCH 쪽일 것(미구현).
 
 **스냅샷 (snapshot.py)**: CPU 컨텍스트(pickle 가능) + 메모리 + 장치 상태 + 이벤트(바운드 메서드/partial만) + 드라이브 overlay. 부팅 4분 → 재개 수 초. DMA 완료 클로저를 메서드+partial로 바꿈.
-- data/menu.snap(첫 설정 화면), player.snap(AUI 안내), nowplaying.snap(재생 화면).
+- data/menu.snap(첫 설정 화면), player.snap(AUI 안내), nowplaying.snap(재생 화면). (Phase 5-3에서 menu.snap·nowplaying.snap만 새로 만들어 둠)
 - 주의: 복원 직후 첫 프레임이 "U5" 로고로 한 번 찍히는 현상(무해, 원인 미확인).
 
 **u5player.py**: `boot <snap>` / `press <snap> ok wait:1000 down ...` → screens/run/. U5_SAVE=경로 로 끝 상태 저장. keytest*.py, sheet.py 보조.
@@ -279,9 +279,38 @@ i.MX23 기준 추정 역할. STMP3770은 일부 다를 수 있음 — 추후 레
 - STMP3770에는 별도 DSP나 EQ 하드웨어가 없음(오디오 블록은 DAC·볼륨·전원). → 에뮬에서는 AUDIOOUT만 만들면 DNSe도 그대로 돌아감.
 - 메뉴 문자열(rsrc, UTF-16): DNSe, Normal, Studio, Rock, Classic, Jazz, Ballad, Club, Dance, Concert, User EQ, Street, 3D, Bass 등.
 
-**알려진 문제 (칩 ID 수정 이후)**: 첫 실행 설정에서 이름 화면의 OK가 확정되지 않음("Saved" 안 뜸, AUI 안내로 안 넘어감).
+**알려진 문제 (칩 ID 수정 이후)** — Phase 5-3에서 해결(원인은 타이머 블록 미모델): 첫 실행 설정에서 이름 화면의 OK가 확정되지 않음("Saved" 안 뜸, AUI 안내로 안 넘어감).
 - A/B: U5_ROM_PY=1(파이썬 ROM)도 같은 증상 → 네이티브 ROM 탓 아님. U5_CHIPID=0이면 정상("Saved" → AUI 안내).
 - 칩 ID가 바꾸는 것은 [0x1416C] 플래그(= WFI 뒤 지연 루프 유무)뿐(0xEB106의 3780/rev 검사는 둘 다 0). 즉 CPU가 느릴 때만 동작 → 에뮬의 어떤 완료 이벤트가 너무 빠르거나 순서가 다른 경쟁 상태로 추정(저장장치 HLE는 즉시 완료).
 - 누름 시간(40/300/1200ms)과 무관. 드라이브 읽기/쓰기 횟수는 두 경우 같음. UI 스레드(0x28C8)는 3770에서 큐 대기, 0에서는 READY.
 - 스냅샷: menu.snap(캐릭터 선택 화면, 3770). ab_chip0.snap = 칩 ID 0 부팅본.
 - 도구: abtest.py, U5_RUN_DIR(화면 저장 폴더), U5_CHIPID, U5_ROM_PY.
+
+## Phase 5-3 (2026-12-13) — 타이머 블록(TIMROT) 모델, 이름 화면 OK 해결
+
+**원인 추적**
+- 캐릭터 화면에서 같은 OK(150ms)를 눌렀을 때 UI가 받는 버튼 이벤트가 칩 0은 `0x201`(짧게 누름), 3770은 `0x204`(길게 누름, 125ms 시점).
+  이벤트 = (버튼 번호 << 8) | 종류: 1 짧게, 4 길게(hold), 0x10 반복, 8 hold 후 놓음. 이름 화면은 hold OK를 무시해서 "Saved"가 안 떴던 것.
+- 버튼 드라이버는 ThreadX 타이머(콜백 0x2252C, `tx_timer_create(..., 5, 5)` @pvmi 0x192B56)로 5틱마다 카운트다운(표 0x137F4)을 줄이고
+  0이 되면 0x40314를 UI 큐에 보냄. 누름 → 카운트 5 → 10 → hold.
+- 에뮬의 OS 틱은 가짜 1ms(TICK_INSNS)였음: hold가 75ms에 걸림. 칩 0에서는 WFI 뒤 지연 루프가 틱을 잃어 시간이 느리게 흘러서 우연히 동작.
+
+**진짜 원인 = TIMROT 미모델**
+- 펌웨어 타이머 드라이버(0xEDE6A)는 ROTCTRL의 TIMn_PRESENT 비트(25~28)를 먼저 보고, 0이면 에러 0xF0107005로 포기 →
+  OS 틱 타이머를 한 번도 설정하지 않았음. 그동안 에뮬이 자체 1ms 틱을 넣고 있었던 것.
+- OS 틱 초기화(0x232FC): `tick_init(10)` → 소스 SELECT=0xB, PRESCALE=/8(기본 설정 0x1A9AC), RELOAD, count 10(쓸 때 -1 = 9).
+  SELECT 0xB = 8 kHz로 읽어야 8k/8 = 1 kHz, 10카운트 = **10 ms 틱**이 됨(0xB=1 kHz면 80ms로 비현실적).
+  → SELECT 표: A 32 kHz, B 8 kHz, C 4 kHz, D 1 kHz, F 24 MHz.
+- 펌웨어가 찍는 "[%d ms]", "Boot sequence complete [..ms]"는 마이크로초 카운터 기반이라 틱 주기와 무관(0x1FDE0/0x1FE14).
+
+**구현 (u5machine.TIMROT)**: ROTCTRL(PRESENT 비트), TIMCTRLn(SET/CLR/TOG, IRQ/IRQ_EN/UPDATE/RELOAD/PRESCALE/SELECT),
+TIMCOUNTn(FIXED_COUNT 쓰기, RUNNING_COUNT 읽기), 만료 시 IRQ 28+n, RELOAD면 재예약. 재설정하면 세대 번호로 이전 만료 취소.
+펌웨어가 타이머 0을 돌리기 시작하면 기존 가짜 틱(_tick)은 멈춤. 설정이 바뀔 때마다 `[timrot]` 로그 출력.
+- 플레이어: timer0 10ms 틱, timer1 1ms 원샷. 부트 매니저(sec0)도 같은 10ms 틱을 설정, 동작은 전과 같음.
+
+**결과 (칩 ID 3770 그대로)**
+- 캐릭터 OK → "Saved" → 이름 화면 OK → "Saved" → "No AUI files!" → OK → POPCON 로고 → 재생 화면(1/248). OK로 재생/일시정지.
+- 버튼: 150ms 탭 = 짧게 1번(0x401). 2.5초 누름(위) = 약 0.4초에 hold(0x404), 이후 100ms마다 반복(0x410), 놓으면 0x408.
+- 부팅: Boot sequence complete 3.39초(가상), 실제 시간 약 55초.
+- 스냅샷 새로 만듦(이전 것은 가짜 틱 상태라 모두 폐기): data/menu.snap(첫 실행 캐릭터 화면), data/nowplaying.snap(재생 화면).
+- 남은 것: 재생 시간이 00:00:00에서 안 움직임(오디오 출력 미구현), 키음 파일 오류(cmp_beep_ReadFile).

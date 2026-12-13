@@ -12,7 +12,7 @@ Differences from u5emu.py (Phase 2 harness):
       ECC8  (0x80008000)  Reed-Solomon engine (logical: no real parity)
       GPMI  (0x8000C000)  NAND controller -> NandChip
       LCDIF (0x80030000)  display interface (logged)
-      TIMROT(0x80068000)  timer0 -> IRQ 28 (periodic, fixed virtual rate)
+      TIMROT(0x80068000)  timers 0-3 as the firmware programs them -> IRQ 28-31
     Every other block keeps the old fallback (RAM + poll toggler).
 
 usage:
@@ -202,10 +202,87 @@ class ICOLL(Device):
         return None                           # fallback store (LEVELACK etc.)
 
 
+INSNS_PER_SEC = 100_000_000   # virtual clock: 100 instructions per microsecond
+
+
 class TIMROT(Device):
+    """Timers/rotary decoder, i.MX23 (TIMROT v1) layout.
+
+    ROTCTRL 0x00 (SCT): [31] SFTRST [30] CLKGATE [29] ROTARY_PRESENT [28:25] TIM3..0_PRESENT
+    TIMCTRLn 0x20+n*0x20 (SCT): [15] IRQ [14] IRQ_EN [7] UPDATE [6] RELOAD
+                                [5:4] PRESCALE (/1 /2 /4 /8) [3:0] SELECT (clock source)
+    TIMCOUNTn 0x30+n*0x20: [15:0] FIXED_COUNT (write), [31:16] RUNNING_COUNT (read)
+    Timer n raises IRQ 28+n. The firmware's timer driver checks the PRESENT bits before
+    it programs anything; without them it gave up and the OS tick was never set up."""
     base = 0x80068000; name = 'TIMROT'
-    def read(self, off): return None
-    def write(self, off, val, raw, kind): return None
+    SCT = (0x00, 0x20, 0x40, 0x60, 0x80)
+    PRESENT = 0x3E000000                     # rotary + timers 0-3
+    # SELECT -> input clock in Hz: A = 32 kHz, B = 8 kHz, C = 4 kHz, D = 1 kHz, F = always (24 MHz).
+    # Checked against the firmware: its OS tick init (0x232FC) asks for 10 counts of
+    # source B with prescale /8, i.e. 8 kHz / 8 = 1 kHz -> a 10 ms tick (button hold
+    # 750 ms, auto-repeat 500 ms). Reading B as 1 kHz would give an 80 ms tick.
+    CLOCK = {0xA: 32_000, 0xB: 8_000, 0xC: 4_000, 0xD: 1_000, 0xF: 24_000_000}
+    def __init__(self, m):
+        super().__init__(m)
+        self.r[0] = 0xC0000000
+        self.gen = [0] * 4                   # bumps cancel a timer's pending expiry
+        self.due = [None] * 4                # virtual time of the next expiry
+        self.step = [0] * 4                  # instructions per timer clock
+        self.programmed = [None] * 4         # last (select, prescale, reload, count) logged
+    def owns_tick(self):
+        """True once the firmware runs timer 0 itself (the machine's stand-in tick stops)."""
+        return self.due[0] is not None
+    def read(self, off):
+        if off == 0x00: return self.r[0] | self.PRESENT
+        n, reg = divmod(off - 0x20, 0x20)
+        if 0 <= n < 4 and reg == 0x10:                       # TIMCOUNTn
+            run = 0
+            if self.due[n] is not None and self.step[n]:
+                run = min(0xFFFF, max(0, (self.due[n] - self.m.t) // self.step[n]))
+            return (run << 16) | (self.r[off] & 0xFFFF)
+        return self.r[off]
+    def write(self, off, val, raw, kind):
+        if off == 0x00:
+            self.r[0] = self.soft_reset_rule(0, val) & ~self.PRESENT; return True
+        n, reg = divmod(off - 0x20, 0x20)
+        if not 0 <= n < 4:
+            self.r[off] = val; return True
+        if reg == 0x00:                                      # TIMCTRLn
+            old = self.r[off]; self.r[off] = val
+            if (old ^ val) & 0x7F: self._arm(n)              # source / prescale / reload changed
+        elif reg == 0x10:                                    # TIMCOUNTn
+            self.r[off] = val & 0xFFFF
+            if self.r[off - 0x10] & 0x80 or self.due[n] is None: self._arm(n)
+        else:
+            self.r[off] = val
+        return True
+    def _arm(self, n):
+        ctrl = self.r[0x20 + n * 0x20]; count = self.r[0x30 + n * 0x20] & 0xFFFF
+        sel, pre, reload = ctrl & 0xF, (ctrl >> 4) & 3, (ctrl >> 6) & 1
+        self.gen[n] += 1; self.due[n] = None
+        hz = self.CLOCK.get(sel)
+        if hz is None or count == 0: return                 # stopped / unsupported source
+        self.step[n] = max(1, (INSNS_PER_SEC << pre) // hz)
+        cfg = (sel, pre, reload, count)
+        if cfg != self.programmed[n]:
+            self.programmed[n] = cfg
+            per = (count + reload) * self.step[n]
+            print(f"[timrot] timer{n}: select=0x{sel:X} prescale=/{1 << pre} reload={reload} "
+                  f"count={count} -> {per * 1000 / INSNS_PER_SEC:.3f} ms")
+        self._schedule(n)
+    def _schedule(self, n):
+        reload = (self.r[0x20 + n * 0x20] >> 6) & 1
+        count = self.r[0x30 + n * 0x20] & 0xFFFF
+        delay = (count + reload) * self.step[n]
+        self.due[n] = self.m.t + delay
+        self.m.schedule(delay, functools.partial(self._expire, n, self.gen[n]))
+    def _expire(self, n, gen):
+        if gen != self.gen[n]: return                        # reprogrammed meanwhile
+        ctrl = 0x20 + n * 0x20
+        self.r[ctrl] |= 0x8000                               # IRQ status
+        if self.r[ctrl] & 0x4000: self.m.raise_irq(IRQ_TIMER0 + n)
+        if self.r[ctrl] & 0x40 and self.r[ctrl + 0x10] & 0xFFFF: self._schedule(n)
+        else: self.due[n] = None
 
 
 class APBH(Device):
@@ -729,7 +806,8 @@ class Machine:
         if not self.pending: return None
         n = min(self.pending); self.pending.discard(n); return n
     def _tick(self):
-        if self.tick_on: self.raise_irq(IRQ_TIMER0)
+        # stand-in OS tick, used only until the firmware programs TIMROT timer 0
+        if self.tick_on and not self.devs[TIMROT.base].owns_tick(): self.raise_irq(IRQ_TIMER0)
         self.schedule(TICK_INSNS, self._tick)
     def _due(self):
         while self.events and self.events[0][0] <= self.t:
@@ -885,7 +963,7 @@ class Machine:
                     v = (cur & ~mask) | ((value << sh) & mask)
                 new = {'W': v, 'SET': cur | v, 'CLR': cur & ~v, 'TOG': cur ^ v}[kind]
                 r = dev.write(base_off, new, value, kind)
-                if r is None and dev.write.__func__ in (ICOLL.write, TIMROT.write):
+                if r is None and dev.write.__func__ is ICOLL.write:
                     self._fallback(uc, access, addr, size)
                 return
             else:
