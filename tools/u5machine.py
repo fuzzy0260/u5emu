@@ -440,6 +440,20 @@ class AUDIOOUT(Device):
         mult, hold, si, fr = (v >> 28) & 7, (v >> 24) & 7, (v >> 16) & 0x1F, v & 0x1FFF
         if not mult or not (si or fr): return 44100
         return 6_000_000 * mult / (8 * (hold + 1) * (si + fr / 8196))
+    # ROM sample-rate converter (exports #33/#34) is not emulated, so the firmware falls back to
+    # copying the decoder output unconverted (e.g. 48 kHz) into the DAC ring. Played at the DAC's
+    # 44.1 kHz that sounds ~8% slow and low. Bypass: run the DAC at the stream's own rate, read from
+    # the player's stream descriptor (1.57 firmware: rate word at 0x356FC, channels at 0x35700).
+    STREAM_RATE_ADDR = 0x356FC
+    def stream_rate(self):
+        dac = self.rate()
+        if os.environ.get('U5_SRC_BYPASS', '1') == '0' or self.m.rom.calls.get(34, 0) == 0:
+            return dac
+        try:
+            rate, ch = struct.unpack('<II', bytes(self.m.vread(self.STREAM_RATE_ADDR, 8)))
+        except Exception:
+            return dac
+        return rate if ch == 2 and 8000 <= rate <= 96000 else dac
     def play(self, data):
         """Take one DMA buffer; return how long the DAC needs for it, in instructions."""
         if self.r[0x00] & 0x40:                         # 16-bit: L/R halfwords
@@ -448,8 +462,9 @@ class AUDIOOUT(Device):
             frames = len(data) // 8
             pcm = b''.join(data[i + 2:i + 4] for i in range(0, frames * 8, 4))
         if getattr(self.m, 'pcm', None) is not None: self.m.pcm += pcm
-        self.m.pcm_rate = round(self.rate())
-        return int(frames * INSNS_PER_SEC / self.rate())
+        rate = self.stream_rate()
+        self.m.pcm_rate = round(rate)
+        return int(frames * INSNS_PER_SEC / rate)
 
 
 class ECC8(Device):
