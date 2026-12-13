@@ -863,7 +863,13 @@ class Machine:
         self.pcm = bytearray(); self.pcm_rate = 44100    # DAC output (not saved in snapshots)
         self.uart = bytearray(); self.persist_log = []
         # fixed values for otherwise-unmodelled registers (fallback path)
-        self.fixed = {0x800440B0: 0x00000000}           # POWER status: no low-battery flags
+        self.fixed = {0x800440B0: 0x00000000,           # POWER status: no low-battery flags
+                      # OCOTP fuse shadows. The MP3 decoder reads SWCAP bit 4 at every
+                      # track start (play 0x1D98A); when set it adds a second buffer into
+                      # every output frame (pvmi 0x10D450 loop) = saturated noise. Left on
+                      # the polling fallback it alternated 0/~0 per track start.
+                      0x8002C100: 0x00000000,           # HW_OCOTP_SWCAP
+                      0x8002C110: 0x00000000}           # HW_OCOTP_CUSTCAP (bit 12 read at play 0x1D994)
         uc.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, self._mmio,
                     begin=MMIO[0], end=MMIO[0] + MMIO[1] - 1)
         uc.hook_add(UC_HOOK_MEM_READ_UNMAPPED | UC_HOOK_MEM_WRITE_UNMAPPED |

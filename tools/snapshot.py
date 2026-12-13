@@ -91,7 +91,9 @@ def load(m, path):
     uc.context_restore(pickle.loads(state['ctx']))
     from unicorn import UC_CTL_TLB_FLUSH, UC_CTL_IO_WRITE
     uc.ctl(UC_CTL_TLB_FLUSH, UC_CTL_IO_WRITE)
+    defaults = dict(m.fixed)
     for k, v in state['m'].items(): setattr(m, k, v)
+    m.fixed = {**m.fixed, **defaults}          # register values defined in code win over old snapshots
     m.abort = None; m.halt = None; m.wfi_hit = False
     for base, dst in state['devs'].items():
         if base in m.devs: m.devs[base].__dict__.update(dst)
