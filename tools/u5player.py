@@ -49,6 +49,30 @@ def step_of(key):
     raise SystemExit(f'unknown key {key!r}; known: {sorted(BUTTONS.values())} or 0..6')
 
 
+def trace_dnse(m):
+    """Log every DNSe mode change and the parameters reaching the DSP library (U5_TRACE_DNSE=1)."""
+    import struct
+    from unicorn import UC_HOOK_CODE
+    from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2
+    def regs(uc): return [uc.reg_read(r) for r in (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2)]
+    def setmode(uc, a, s, _):
+        r0, r1, r2 = regs(uc)
+        try:
+            b = m.vread(r2, 32); eq = struct.unpack_from('<7i', b); extra = (b[28], b[29])
+        except Exception: eq, extra = '?', '?'
+        from unicorn.arm_const import UC_ARM_REG_LR
+        print(f'[dnse t={m.t / 1e8:.3f}] SetMode(mode={r0}, force={r1}, p=0x{r2:X}) eq={eq} 3d,bass={extra} lr=0x{uc.reg_read(UC_ARM_REG_LR):X}', flush=True)
+    def p3d(uc, a, s, _): print('[dnse]   3D  params', regs(uc), flush=True)
+    def pbass(uc, a, s, _): print('[dnse]   Bass params', regs(uc)[:2], flush=True)
+    def peq(uc, a, s, _):
+        r0 = regs(uc)[0]
+        try: eq = struct.unpack('<7i', m.vread(r0, 28))
+        except Exception: eq = '?'
+        print('[dnse]   EQ  values', eq, flush=True)
+    for a, f in ((0x184ADC, setmode), (0x127378, p3d), (0x125ABC, pbass), (0x124470, peq)):
+        m.uc.hook_add(UC_HOOK_CODE, f, begin=a, end=a)
+
+
 def main():
     cmd, snap = sys.argv[1], sys.argv[2]
     if cmd == 'boot':
@@ -58,6 +82,7 @@ def main():
         return
     m = make(); snapshot.load(m, snap)
     P = m.devs[U.LCDIF.base].panel; L = m.devs[U.LRADC.base]
+    if os.environ.get('U5_TRACE_DNSE'): trace_dnse(m)
     out = os.environ.get('U5_RUN_DIR') or os.path.join(HERE, '..', 'screens', 'run')
     os.makedirs(out, exist_ok=True)
     m.run(30 * MS, heartbeat=0); P.flush()

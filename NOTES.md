@@ -342,3 +342,34 @@ DACSRR로 Fs 계산(6MHz*BASEMULT/(8*(HOLD+1)*(INT+FRAC/8196))). 재생된 PCM�
   그래서 지금 녹음된 소리는 제대로 변환되지 않은 상태. 화면 시간이 실제보다 빨리 감(20초 재생에 37초 표시),
   디코더가 파일을 실시간의 약 1.3배로 읽음(5초에 약 155 KiB, 192 kbps면 117 KiB).
 - 다음: #33/#34 계약을 확정해 선형 보간(또는 더 나은) 리샘플러로 구현.
+## DNSe 외부 이식 조사 (2026-12-13)
+
+**결론: 이식 가능.** DNSe 라이브러리(pvmi 0x124348~0x129400, ARM 코드 + 계수 표)는 외부 의존이 malloc(0xF1A70)/free(0xF1AF6)뿐.
+**→ 별도 프로젝트 `E:\00_WORKS\AI\DNSe`로 분리(윈앰프 DSP 플러그인, C 엔진, 비트 일치 확인). 아래는 분리 전 기록.**
+`tools/dnse_standalone.py`(현재 DNSe\tools\dnse_ref.py) = 펌웨어·기계 모델 없이 Unicorn에서 라이브러리만 호출해 WAV에 음장 적용(파이썬에서도 실시간의 약 2.8배 속도).
+
+**API (펌웨어 래퍼 DNSe_SetMode 0x184ADC를 그대로 흉내)**
+- 효과 처리 0x124348(Thumb): (r1 = 프레임 수 ≤192, r3 = 인터리브 16비트 스테레오, 제자리). L/R로 나눔 → 프리앰프 감쇠 → 플래그 단계 → 합침.
+- 플래그 [0x13420]: 0x2 7밴드 EQ(init 0x124538, 값 설정 0x124470(int[7], 0..24, 12=평탄), 처리 0x1245F8, 해제 0x1245BC)
+  / 0x4 모듈 A(아마 3D: init 0x127434, 설정 0x127378(a,b,c), 처리 0x127208, 해제 0x127494)
+  / 0x8 모듈 B(아마 Bass: init 0x125B3C, 설정 0x125ABC(a,b), 처리 0x124D98, 해제 0x125B90)
+  / 0x20 모듈 C(모드 9 전용, 지연선 9개 = 리버브/공간계: init 0x12767C, 처리 0x1281CC, 해제 0x127900).
+- 프리앰프 [0x1340C] = 0(효과 없음) / 12(약 -6 dB) / 20(모드 9·User). 표 0x124418(Q14).
+- 프리셋 표 pvmi 0x1F01B4, 60바이트 × 모드 0~8: {A en,a,b,c; B en,a,b; EQ en, eq[7]}. 모드 9 = C만, 모드 10 = User(3D×2 → A(…,1,16), Bass×3 → B(…,0), 사용자 EQ).
+- 모드 9는 play 섹션 초기화 데이터(0x1EA4 포인터/계수 표 → 지연선 0x18C2C..)가 필요 → play_flat.bin 하위를 먼저 올림.
+- 모드 번호 ↔ 메뉴 이름(Normal, Studio, Rock, Classic, Jazz, Ballad, Club, Dance, Concert …)은 rsrc 순서로 추정한 것, 기기에서 미확인.
+
+**측정**: (DNSe\out\u5\로 이동) dnse_response.png(핑크 노이즈 전달 함수, 모노 입력), screens/dnse/*.wav(play20 녹음에 적용).
+모드 9만 L/R 차이가 생김(모노 입력에서). 3D 단계가 든 프리셋은 모노 입력에서 1 kHz 부근이 크게 깎임(중앙 성분 처리로 추정).
+
+**이식 경로**: (1) 지금처럼 ARM 코드를 작은 에뮬레이터로 감싸기(정확, 이미 동작) → VST/foobar2000/Android 플러그인에 Unicorn 대신 경량 ARMv5 인터프리터 내장 가능.
+(2) 디컴파일해 C로 재작성(약 5천 명령, 고정소수점; 원본 출력과 비트 단위 대조 가능). (3) 측정 기반 근사(EQ는 쉬움, 3D/Bass/리버브는 비선형이라 부정확).
+**남은 확인**: 에뮬 안에서 DNSe를 켠 실제 재생 출력과 단독 실행 출력의 비트 일치 비교, 모드↔이름 매핑, 처리 위치(SRC 전/후 = 44.1k 가정).
+**주의**: 코드는 삼성 펌웨어 저작물 — 개인 사용은 몰라도 배포는 저작권 문제가 될 수 있음.
+
+## DNSe 메뉴 ↔ 펌웨어 모드 (2026-12-13, 에뮬에서 직접 확인)
+- 경로: 메인 메뉴 Settings → Music → DNSe. 스냅샷 data/mainmenu.snap, settings_music.snap, dnse_menu.snap(DNSe 목록, Normal 선택).
+- `U5_TRACE_DNSE=1`(u5player.py)이면 SetMode(0x184ADC)·3D/Bass/EQ 설정 인자를 출력. 목록에서 커서만 움직여도 미리듣기로 SetMode가 불림.
+- Auto→0(장르별 0x184D78), Normal→0, Studio→1, Rock→2, R&B→7, Dance→8, Concert Hall→9, myDNSe→10. 3~6(Classic/Jazz/Ballad/Club)은 Auto 전용.
+- myDNSe: EQ = 메뉴 값(-10..+10)+12 (0x16CA74), 3D/Bass 메뉴 0..4 (0x16DB54~).
+- 상세와 플러그인 = E:\00_WORKS\AI\DNSe\README.md.
