@@ -28,6 +28,7 @@ CHUNK = INSNS_PER_SEC // 100                      # 10 ms of virtual time per st
 KEYS = {'Up': 'up', 'Down': 'down', 'Left': 'left', 'Right': 'right',
         'Return': 'ok', 'space': 'ok', 'Escape': 'back', 'BackSpace': 'back',
         'm': 'more', 'M': 'more', 'Tab': 'more'}
+MIN_HOLD_S = 0.09          # a button is held at least this long (virtual time); the firmware samples about every 40 ms
 SAVE = os.path.join(HERE, '..', 'data', 'gui_save.snap')
 SAVE_C = os.path.join(HERE, '..', 'data', 'gui_save.csnap')      # F5 with the C core
 DEFAULT_C = os.path.join(HERE, '..', 'data', 'c_player.csnap')   # the player screen, made by core/test/boot_c.py
@@ -153,7 +154,7 @@ class CEmulator(threading.Thread):
         self.m = u5c.Machine(panel_obj=self.panel, verbose=False)
         if snap and os.path.exists(snap): self.m.load(snap)
         else: self.boot_note = 'no snapshot: booting from the firmware'; self.m.boot()
-        self.audio = audio; self.held = []; self.cmds = collections.deque()
+        self.audio = audio; self.held = []; self.cmds = collections.deque(); self.rel = []; self.down_t = {}
         self.stop = False; self.frame = None; self.ratio = 1.0; self.halt = None; self.save_msg = None
     def button(self, name, down): self.cmds.append(('btn', name, down))
     def request_save(self): self.cmds.append(('save',))
@@ -165,11 +166,24 @@ class CEmulator(threading.Thread):
                 c = self.cmds.popleft()
                 if c[0] == 'btn':
                     _, name, down = c
-                    if down and name not in self.held: self.held.append(name)
-                    if not down and name in self.held: self.held.remove(name)
+                    if down:
+                        self.rel = [r for r in self.rel if r[1] != name]
+                        if name not in self.held: self.held.append(name)
+                        self.down_t[name] = m.t
+                    elif name in self.held:
+                        due = self.down_t.get(name, 0) + MIN_HOLD_S * TPS
+                        if m.t >= due: self.held.remove(name)
+                        else: self.rel.append((due, name))             # a tap shorter than the firmware's sampling: stretch it
                     m.button(self.held[-1] if self.held else None)
                 elif c[0] == 'save':
                     self.save_msg = f'snapshot saved ({m.save(SAVE_C)} bytes)'
+            if self.rel:
+                due = [r for r in self.rel if r[0] <= m.t]
+                if due:
+                    for r in due:
+                        self.rel.remove(r)
+                        if r[1] in self.held: self.held.remove(r[1])
+                    m.button(self.held[-1] if self.held else None)
             behind = virt0 + (time.perf_counter() - wall0) * TPS - m.t
             if behind > TPS: wall0 = time.perf_counter(); virt0 = m.t; behind = 0     # >1 s late: stop catching up
             if behind <= 0: time.sleep(0.002)

@@ -2,7 +2,8 @@
 so the first run walks through the player's own first-time setup, and everything the player writes
 (settings, name, play queue, music database) is kept in a profile folder for the next run.
 
-  python u5app.py [--profile DIR]        default profile: emu/profile  (or the U5_PROFILE variable)
+  python u5app.py [--profile DIR] [--quiet]   default profile: emu/profile  (or the U5_PROFILE variable)
+  The emulator and firmware log is printed to this console; --quiet turns it off.
 
 Keys:  arrows = up/down/left/right    Enter or Space = OK    Esc or Backspace = back
        M or Tab = "..."/record        (hold a key to hold the button: a long press is a different command)
@@ -26,11 +27,11 @@ AUTOSAVE_S = 60.0
 
 class Device(threading.Thread):
     """The player: owns the C machine on its own thread, paced to the wall clock."""
-    def __init__(self, profile, audio):
+    def __init__(self, profile, audio, log=False):
         super().__init__(daemon=True)
-        self.profile, self.audio = profile, audio
+        self.profile, self.audio, self.log = profile, audio, log
         self.panel = u5gui.LivePanel(); self.m = None
-        self.cmds = collections.deque(); self.held = []
+        self.cmds = collections.deque(); self.held = []; self.rel = []; self.down_t = {}
         self.stop = False; self.frame = None; self.ratio = 1.0; self.halt = None
         self.saved_at = None; self.booting = True
         self._power_on(resume=True)
@@ -52,16 +53,16 @@ class Device(threading.Thread):
         for n in os.listdir(self.profile) if os.path.isdir(self.profile) else []:
             if n.endswith('.tmp') or (reset and (n.endswith('.ovl') or n == self.RESUME)) or (not resume and n == self.RESUME):
                 os.remove(self._path(n))
-        self.m = u5c.Machine(panel_obj=self.panel, verbose=False)
+        self.m = u5c.Machine(panel_obj=self.panel, echo=self.log, verbose=self.log)
         self.m.load_overlays(self.profile)
         resumed = False
         if resume and os.path.exists(self._path(self.RESUME)):
             try: self.m.load(self._path(self.RESUME)); resumed = True
             except Exception as e:
                 print('resume failed, cold boot instead:', e, file=sys.stderr)
-                self.m.close(); self.m = u5c.Machine(panel_obj=self.panel, verbose=False); self.m.load_overlays(self.profile)
+                self.m.close(); self.m = u5c.Machine(panel_obj=self.panel, echo=self.log, verbose=self.log); self.m.load_overlays(self.profile)
         if not resumed and self.m.boot(): self.halt = self.m.halt or 'boot failed'
-        self.held = []; self.booting = not resumed; self.audio.flush()
+        self.held = []; self.rel = []; self.down_t = {}; self.booting = not resumed; self.audio.flush()
         self.wall0 = time.perf_counter(); self.virt0 = self.m.t
         self.last = [self.wall0, self.m.t]; self.next_save = self.wall0 + AUTOSAVE_S
 
@@ -83,6 +84,13 @@ class Device(threading.Thread):
             now = time.perf_counter()
             behind = self.virt0 + (now - self.wall0) * TPS - m.t
             if behind > TPS: self.wall0 = now; self.virt0 = m.t; behind = 0        # over 1 s late: stop catching up
+            if self.rel:
+                due = [r for r in self.rel if r[0] <= m.t]
+                if due:
+                    for r in due:
+                        self.rel.remove(r)
+                        if r[1] in self.held: self.held.remove(r[1])
+                    m.button(self.held[-1] if self.held else None)
             if behind <= 0: time.sleep(0.002)
             else: m.run(min(behind, 2 * chunk))
             now = time.perf_counter()
@@ -99,9 +107,16 @@ class Device(threading.Thread):
             c = self.cmds.popleft()
             if c[0] == 'btn':
                 _, name, down = c
-                if down and name not in self.held: self.held.append(name)
-                if not down and name in self.held: self.held.remove(name)
-                self.m.button(self.held[-1] if self.held else None)
+                m = self.m
+                if down:
+                    self.rel = [r for r in self.rel if r[1] != name]
+                    if name not in self.held: self.held.append(name)
+                    self.down_t[name] = m.t
+                elif name in self.held:
+                    due = self.down_t.get(name, 0) + u5gui.MIN_HOLD_S * u5c.TPS
+                    if m.t >= due: self.held.remove(name)
+                    else: self.rel.append((due, name))             # a tap shorter than the firmware's sampling: stretch it
+                m.button(self.held[-1] if self.held else None)
             elif c[0] == 'restart': self._power_on(); self.halt = None
             elif c[0] == 'reset': self._power_on(reset=True); self.halt = None
 
@@ -181,7 +196,7 @@ def main():
     if '--profile' in sys.argv: profile = sys.argv[sys.argv.index('--profile') + 1]
     profile = os.path.abspath(profile); os.makedirs(profile, exist_ok=True)
     if not os.path.exists(u5c.DLL): raise SystemExit(f'C core not built: {u5c.DLL}  (run core\\build.bat)')
-    audio = u5gui.Audio(); dev = Device(profile, audio)
+    audio = u5gui.Audio(); dev = Device(profile, audio, log='--quiet' not in sys.argv)
     root = tk.Tk(); App(root, dev, audio); dev.start(); root.mainloop()
 
 

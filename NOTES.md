@@ -528,3 +528,12 @@ too, and tracing which code writes the displayed seconds.
   rises once per second; audio output is bit-identical to the previous build (8 s of the 48 kHz track).
 - Same family as the OCOTP SWCAP bug: any unmodelled register that is polled more than 6 times is flipped. If a
   register is read and not modelled, give it a model (or log it) instead of relying on the flip.
+## Buttons: very short taps are lost (fixed in the front-ends)
+- The firmware samples the LRADC button ladder about every 40 ms. A press shorter than ~45 ms of virtual time is never
+  seen (measured with the C core: 10/30/40 ms lost, 50 ms and longer work, for all seven buttons). A real key tap in the
+  GUI can be that short when the emulator thread applies press and release in the same step.
+- `tools/u5gui.py` (CEmulator) and `tools/u5app.py` now keep a button down for at least `MIN_HOLD_S` = 0.09 s of virtual
+  time; holds longer than that (long press, e.g. record on the "..." button) are untouched.
+- Each registered press makes the firmware log `cmp_beep_ReadFile: ERROR`: it looks for a key-beep sound file we do not
+  have (probably part of the AUI/system files). Useful as a "the button was seen" marker.
+- `u5app.py` prints the emulator and firmware log to the console; `--quiet` turns it off.
