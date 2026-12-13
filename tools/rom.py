@@ -48,9 +48,8 @@ ARM_CODE = {
 # its MMU) instead of a Python hook per call: the boot makes ~350k calls per virtual
 # second to these, which as Python HLE cost more than everything else together.
 # Contracts are the ones documented above (r0 = divisor for the divides).
-# Upper half of the CODE page (CODE uses 0xFFFFA000-0xFFFFA7FF). Code placed at
-# 0xFFFFB000 ran wrong once the player's MMU was on (r0 read as 0 inside it), while
-# this page, like the CP15 stubs above, executes as written.
+# Upper half of the CODE page (CODE uses 0xFFFFA000-0xFFFFA7FF). Not 0xFFFFB000:
+# storage.py keeps its drive-API stubs there (STUB_BASE), with hooks that set r0.
 NATIVE_BASE = 0xFFFFA800
 NATIVE_ASM = {
     # 17/18 memmove(dst, src, n) -> dst

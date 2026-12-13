@@ -1,0 +1,143 @@
+# u5emu — Samsung YP-U5 칩 레벨 에뮬레이터
+
+배터리 수명이 다해 가는 Samsung YP-U5 MP3 플레이어를 소프트웨어로 보존하기 위한 프로젝트입니다.
+기기의 SoC(SigmaTel **STMP3770**, ARM926EJ-S)를 [Unicorn](https://www.unicorn-engine.org/)
+위에서 흉내 내고, **실제 1.57 펌웨어를 수정 없이** 그대로 실행합니다.
+
+> 펌웨어(.ROM/.sb)와 개인 데이터는 이 저장소에 들어 있지 않습니다. 직접 가진 기기와
+> 업데이트 파일로만 실행할 수 있습니다. 자세한 분석 기록은 [NOTES.md](NOTES.md)에 있습니다.
+
+## 현재 상태
+
+| 항목 | 상태 |
+|---|---|
+| 펌웨어 복호화 (SB2, 제로 키) | 완료 |
+| 부팅 (업데이터 → Live Update → 플레이어) | 완료. 펌웨어 기준 부팅 약 3.5초 |
+| 저장장치 (드라이브 계층 HLE + FAT VHD) | 완료. 한글 파일명 포함 262개 파일 검증 |
+| 음악 DB 생성 | 완료 (펌웨어가 직접 생성) |
+| 화면 (128×64 4비트 흑백 OLED) | 완료. PNG/GIF로 저장 |
+| 버튼 7개 (LRADC 저항 사다리) | 동작. `…/녹음`은 반응 미확인 |
+| 전원/잠금 버튼 | 미구현 |
+| 소리 출력 (AUDIOOUT) | 미구현 |
+| 실시간 조작 창 | 미구현 (지금은 키 순서를 미리 정해 실행) |
+
+**알려진 문제**: 실제 칩 ID(STMP3770)로 바꾼 뒤 첫 실행 설정의 이름 화면에서 OK가 확정되지 않습니다.
+`U5_CHIPID=0`으로 실행하면 넘어가지만 대신 부팅이 크게 느려집니다. 자세한 내용은 NOTES.md "Phase 5-2".
+
+**속도**: 부팅 구간은 실제 시간으로 약 46초 걸립니다(Unicorn 약 8 MIPS). 부팅 뒤에는 실시간보다 빠릅니다.
+실험은 스냅샷에서 이어 하면 몇 초면 됩니다.
+
+## 준비물
+
+- Windows, Python 3.12
+- Python 패키지:
+  ```powershell
+  python -m pip install unicorn capstone keystone-engine pillow numpy
+  ```
+- 업데이트 파일 `YP-U5.ROM` (1.57 KR)과 기기에서 USB로 복사한 사용자 데이터 폴더
+
+폴더 구성 (저장소는 `emu/`):
+
+```
+U5/
+├─ YP-U5.ROM          업데이트 파일 (저장소에 없음)
+├─ U5Data/            기기 USB 모드에서 복사한 데이터 (저장소에 없음)
+└─ emu/               ← 이 저장소
+   ├─ tools/          에뮬레이터와 도구
+   ├─ NOTES.md        분석 기록
+   ├─ decrypted_157/  복호화한 펌웨어 섹션 (생성됨, 저장소에 없음)
+   ├─ data/           VHD, 시스템/숨김 드라이브, 스냅샷 (생성됨, 저장소에 없음)
+   └─ screens/        캡처한 화면 (생성됨, 저장소에 없음)
+```
+
+## 처음 설정
+
+아래 명령은 모두 `emu\tools` 폴더에서 실행합니다.
+
+**1. 펌웨어 복호화**: `decrypted_157\`에 섹션별 파일(`sec0_____.bin`, `sec2_play.bin` 등)이 생깁니다.
+
+```powershell
+.\sb_unpack.ps1 -Path ..\..\YP-U5.ROM -OutDir ..\decrypted_157
+```
+
+**2. 데이터 드라이브(VHD) 만들기**: 사용자 데이터를 4GB FAT32 VHD로 만들고, 루트에 업데이트 파일을 함께 넣습니다.
+VHD는 Windows에서 더블클릭해 드라이브로 열 수 있습니다. 에뮬레이터를 켜기 전에는 꼭 꺼내 주세요.
+
+```powershell
+python -I make_vhd.py ..\..\U5Data ..\data\u5data.vhd 4 --add ..\..\YP-U5.ROM
+```
+
+```powershell
+python -I verify_vhd.py ..\data\u5data.vhd ..\..\U5Data
+```
+
+**3. 펌웨어 설치 (Live Update)**: 실기처럼 부트 매니저가 VHD 루트의 `YP-U5.ROM`을 찾아 인증하고,
+시스템 드라이브(`data\sys_50.bin` 등)에 설치한 뒤 ROM 파일을 지웁니다.
+로그에 `Firmware updated successfully.`가 나오면 됩니다.
+
+```powershell
+python -I -u u5machine.py ..\decrypted_157\sec0_____.bin run 4000000000
+```
+
+**4. 첫 부팅과 음악 DB 만들기**: 플레이어를 저장되는 모드로 가상 30초 정도 한 번 돌려,
+펌웨어가 숨김 드라이브 e:(`data\hidden_0C.bin`)를 포맷하고 음악 DB를 만들게 합니다
+(`u5machine.py`는 기본이 저장 모드). 화면은 `screens\`에 저장됩니다.
+
+```powershell
+python -I -u u5machine.py ..\decrypted_157\sec2_play.bin run 3000000000
+```
+
+## 실행: 버튼 누르고 화면 보기
+
+`u5player.py`는 부팅해서 스냅샷을 만들거나, 스냅샷에서 이어서 버튼을 누르고 화면을 저장합니다.
+기본은 휘발 모드라 드라이브에 아무것도 쓰지 않으므로, 같은 스냅샷에서 몇 번이든 다시 시작할 수 있습니다.
+
+```powershell
+python -I -u u5player.py boot ..\data\menu.snap
+```
+
+```powershell
+python -I -u u5player.py press ..\data\menu.snap ok wait:1500 down down ok
+```
+
+- 결과 화면은 `screens\run\`에 `start.png`, `01_ok.png`, … 로 저장됩니다.
+- 키 이름: `up` `down` `left` `right` `ok` `back` `more`(…/녹음, 미확인). 숫자 0~6(사다리 단계)도 됩니다.
+- `ok*500`: 500ms 동안 누름(기본 150ms). `wait:1000`: 1초 기다림.
+- 끝난 상태를 새 스냅샷으로 저장하려면 `U5_SAVE`를 지정합니다:
+  ```powershell
+  $env:U5_SAVE='..\data\player.snap'; python -I -u u5player.py press ..\data\menu.snap ok wait:2000; Remove-Item Env:U5_SAVE
+  ```
+- 여러 장을 한 장으로 모아 보기: `python -I sheet.py ..\screens\run` → `screens\run\sheet.png`
+
+## 환경 변수
+
+| 변수 | 뜻 |
+|---|---|
+| `U5_VOLATILE` | `1`(u5player 기본): 드라이브 쓰기를 메모리에만. `0`: 파일에 저장 |
+| `U5_SAVE` | `press`가 끝난 상태를 이 경로에 스냅샷으로 저장 |
+| `U5_RUN_DIR` | `press` 결과 화면을 저장할 폴더 (기본 `screens\run`) |
+| `U5_CHIPID` | 칩 ID 레지스터 값 (16진수, 기본 `37700000`). 진단용 |
+| `U5_ROM_PY` | `1`이면 ROM 함수를 네이티브 ARM 대신 Python으로 처리. 진단용 |
+| `U5_DATA` | `u5machine.py`가 쓸 데이터 VHD 경로 |
+
+## 주요 파일
+
+| 파일 | 내용 |
+|---|---|
+| `tools/u5machine.py` | 머신 코어: 메모리 맵, 예외/IRQ, 가상 시간, 주변장치 모델(ICOLL, TIMROT, APBH DMA, GPMI/NAND, ECC8, LCDIF, DIGCTL, POWER, RTC, PWM, DCP, LRADC …) |
+| `tools/storage.py` | 펌웨어의 논리 드라이브 계층을 가로채 VHD·시스템/숨김 드라이브 파일로 연결 |
+| `tools/rom.py` | 칩 내장 ROM 함수 대체 (memcpy/나눗셈 등은 keystone으로 만든 네이티브 ARM 코드) |
+| `tools/panel.py` | OLED 데이터 → 128×64 이미지, 프레임 기록 |
+| `tools/snapshot.py` | 머신 전체 상태 저장/복원 |
+| `tools/u5player.py` | 부팅·버튼 입력·화면 저장 CLI |
+| `tools/sb_unpack.ps1` | SB2 펌웨어 복호화와 섹션 추출 |
+| `tools/make_vhd.py`, `verify_vhd.py`, `format_fat.py` | FAT32 VHD 만들기·검증, 숨김 드라이브 포맷 |
+| `tools/test_rom_native.py` | 네이티브 ROM 함수를 Python 기준값과 무작위 대조 |
+| `tools/phase1_*.py`, `u5emu.py`, `probe_*.py` 등 | 초기 분석용 스크립트 (기록용) |
+
+## 알게 된 것 (요약)
+
+- 펌웨어 파일은 SB2 형식이고 키가 0이라 복호화가 가능합니다. RTOS는 ThreadX입니다.
+- 실기에서처럼 VHD 루트에 `YP-U5.ROM`을 두면 펌웨어 자신이 업데이트를 설치합니다.
+- 음장효과(DNSe)는 하드웨어가 아니라 ARM 소프트웨어입니다(고정소수점 필터).
+  그래서 오디오 출력만 모델링하면 그대로 동작할 것으로 봅니다.
