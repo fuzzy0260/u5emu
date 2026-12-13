@@ -537,3 +537,43 @@ too, and tracing which code writes the displayed seconds.
 - Each registered press makes the firmware log `cmp_beep_ReadFile: ERROR`: it looks for a key-beep sound file we do not
   have (probably part of the AUI/system files). Useful as a "the button was seen" marker.
 - `u5app.py` prints the emulator and firmware log to the console; `--quiet` turns it off.
+
+## Open: AUI beeps silent, 44.1 kHz not switching after AUI was installed (analysis only, nothing changed yet)
+Reported by the user after copying the AUI files: (1) the key beeps are not heard, (2) on 44.1 kHz tracks "it does not change"
+(most likely the output rate / pitch does not return to 44.1 kHz; to be confirmed which thing does not change).
+
+Facts gathered (no code was changed):
+- The AUI set is in `U5\AUI(Audio User Interface) File\*.wav`. The key beeps (01_Main_menu_move ... 10_REW, 15/16_REC_Start)
+  are **22.05 kHz, mono, 16-bit**; the spoken time files (english_5min ...) are 22.05 kHz mono; DePerc_PowerOn/Off are
+  44.1 kHz stereo (5 s). The player outputs 44.1/48 kHz stereo, so a beep has to be rate-converted and mixed into the
+  music stream.
+- `U5Data` itself has no AUI folder (only Datacasts, Music, My Pack, Playlists, Recorded Files, System with
+  History.log, NED_LIC.SYS, NED_SID.SYS, SYSTEM.VER). The VHD was rebuilt at 21:44:52 and the profile's overlay and
+  resume snapshot were written afterwards (21:49:49). Where the firmware looks for the AUI files is not known yet.
+- Before AUI every registered key press logged `cmp_beep_ReadFile: ERROR` (the firmware tried to read a beep file).
+
+Hypotheses, most likely first:
+1. **The beep needs the ROM sample-rate converter, which we do not emulate.** ROM exports #33/#34 (SRC) are unknown ->
+   return 0, and #28 (mixer) only handles the cases seen so far. A 22.05 kHz mono beep converted by a no-op SRC is silence
+   or garbage, so it is never heard. Same root cause as the 48 kHz bypass.
+2. **Our 48 kHz SRC bypass in `audio_stream_rate` (core/u5dev.c) misfires once any beep exists.** It switches to the
+   stream descriptor rate (word 0x356FC/0x35700) as soon as `rom_calls[34] != 0`. After the first beep (which calls #34)
+   that flag stays set for good, and the descriptor is only refreshed when the SRC runs. For a 44.1 kHz track the SRC is
+   skipped, so the descriptor can be stale (22.05 kHz or 48 kHz from the beep or the previous track) and the host gets the
+   wrong rate: wrong pitch/speed on 44.1 kHz tracks, "does not change back". Without AUI no beep ever ran the SRC, so it
+   looked fine.
+3. **The files are not visible to the firmware.** `drive0.ovl` in the profile stores sectors the player changed (FAT,
+   directory). If it was written before the VHD was rebuilt with the AUI files, the stale FAT/directory sectors override
+   the new ones and the files do not exist for the player. The resume snapshot (`resume.csnap`) also carries cached
+   state. Fresh profile (or a power cycle after clearing `drive0.ovl`) is the check.
+4. **Wrong place or name.** The firmware may want the beeps in a specific folder or as a single packed file / a different
+   name than the PDF set; `U5\Recovery.pdf` (the user's recovery document) and the update tool probably say where the
+   AUI files go. To be read before the next try.
+5. **Beep path is a different audio channel.** The 2/3/4 channel variants of ROM #28 (software mixer, firmware code
+   at 0x1241A4/0x124280) suggest beeps are the extra mixer channels; if the stream is volume-scaled through a path we do
+   not run (see the DAC volume TODO above), the beep could be mixed at zero gain.
+
+Checks to do when work resumes (cheap first): look at `cmp_beep_ReadFile` in the console log with a clean profile (does the
+error vanish? then it is the SRC/mixer, hypothesis 1/2); log `rom_calls[33/34]` and the descriptor at 0x356FC when a 44.1 kHz
+track starts; read Recovery.pdf for the AUI location; implement ROM #33/#34 (rate conversion, including mono->stereo) and then
+remove the 48 kHz bypass.
