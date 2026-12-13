@@ -589,3 +589,9 @@ remove the 48 kHz bypass.
    silent; depends on item 3 and on the mixer path (#28). Also check 44.1 kHz tracks after AUI (see the section above).
 5. Others already listed: DAC volume / mute / DAC-off, track-info module for Android media control, Android host port,
    cold-boot first-run persistence, README update for `u5app.py`.
+
+### User observations (2026-12-13, to remember; not investigated)
+- **OOBE (first-run setup) keeps coming back** because the app is closed without a proper power-off sequence, so the settings never
+  get saved. After the player powered itself off once through the **auto power-off timer**, the OOBE did not show up on the next
+  start. So the power-off path itself saves the settings; the power button (item 1 above) should trigger that same path.
+- **The "..." button does nothing at all**, whatever is done to it (short or long press) - matches item 2 above.
