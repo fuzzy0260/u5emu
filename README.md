@@ -118,21 +118,23 @@ python -I -u u5player.py press ..\data\menu.snap ok wait:1500 down down ok
 
 ## 직접 조작해 보기: 실시간 창 (`u5gui.py`)
 
-OLED 화면, 버튼, 소리가 있는 창입니다. 스냅샷에서 바로 시작합니다.
+OLED 화면, 버튼, 소리가 있는 창입니다. 기본은 **C 코어**(`core/`)로 실행하고, 실시간 속도(100%)에 코어 하나의 30% 정도만 씁니다.
 
 ```powershell
-python -I u5gui.py                          # 기본: ..\data\nowplaying.snap (재생 화면)
-python -I u5gui.py ..\data\menu.snap        # 다른 스냅샷으로 시작
+cd core; .\build.bat; cd ..\tools           # C 코어 빌드 (처음 한 번, Visual Studio 필요)
+python -I ..\core\test\boot_c.py 7 --save ..\data\c_player.csnap ok ok ok ok ok wait:3000 ok wait:3000   # 재생 화면 스냅샷 만들기
+python -I u5gui.py                          # C 코어: gui_save.csnap(F5로 저장한 것) 또는 c_player.csnap, 없으면 펌웨어부터 부팅
+python -I u5gui.py ..\data\other.csnap      # 다른 C 스냅샷으로 시작
+python -I u5gui.py --py                     # 예전 Python+Unicorn 에뮬레이터 (..\data\nowplaying.snap, 음악 재생 중 약 45% 속도)
 ```
 
 - 키: 방향키 = 위/아래/왼/오, Enter 또는 Space = OK, Esc 또는 Backspace = 뒤로, M 또는 Tab = …/녹음,
-  F5 = 스냅샷 저장(`data\gui_save.snap`). 키를 누르고 있으면 버튼을 누르고 있는 것이라 길게 누르기도 됩니다.
+  F5 = 스냅샷 저장(C 코어는 `data\gui_save.csnap`, `--py`는 `data\gui_save.snap`). 키를 누르고 있으면 버튼을 누르고 있는 것이라 길게 누르기도 됩니다.
   창의 버튼은 마우스로도 같은 방식으로 눌립니다.
-- 아래 줄에 가상 시간, **속도**(가상 1초 / 실제 1초), 오디오 샘플레이트가 나옵니다. 속도가 100%보다 낮으면 에뮬레이터가
-  실제 기기보다 느린 것이라 화면이 굼뜨고 소리가 끊깁니다. **현재 음악 재생 중에는 약 40~50%**입니다(메뉴처럼 가벼운 화면은 100%).
+- 아래 줄에 가상 시간, **속도**(가상 1초 / 실제 1초), 오디오 샘플레이트가 나옵니다. 100%보다 낮으면 에뮬레이터가 실제 기기보다 느린 것입니다.
+- C 스냅샷(`.csnap`)과 Python 스냅샷(`.snap`)은 서로 호환되지 않습니다.
 - 소리는 `sounddevice`로 냅니다(`python -m pip install sounddevice`). 슬라이더는 PC 쪽 음량이고, 드라이브는 휘발 모드라
   디스크에 아무것도 쓰지 않습니다.
-
 ## 환경 변수
 
 | 변수 | 뜻 |

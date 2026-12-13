@@ -52,6 +52,11 @@ U5API void  u5m_button(u5m *m, int step);
 /* Guest-virtual read through the MMU. Returns 0 on success. */
 U5API int   u5m_peek(u5m *m, uint32_t va, uint8_t *buf, uint32_t n);
 U5API u5cpu *u5m_cpu(u5m *m);
+
+/* Snapshots. u5m_save returns a malloc'd buffer (free it with u5m_buf_free); u5m_load needs a machine that\n * has the same drives set (u5m_set_drive) and the same host callbacks, but need not have booted. 0 = ok. */
+U5API uint8_t *u5m_save(u5m *m, uint64_t *len);
+U5API void  u5m_buf_free(void *p);
+U5API int   u5m_load(u5m *m, const uint8_t *data, uint64_t len);
 U5API uint32_t u5m_irq_count(const u5m *m, int irq);
 U5API uint32_t u5m_stat(const u5m *m, int which);      /* 0 reads, 1 writes, 2 aborts, 3 unmodelled regs, 4 rom unknown */
 

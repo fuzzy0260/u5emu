@@ -9,6 +9,7 @@
 #ifndef U5CPU_H
 #define U5CPU_H
 #include <stdint.h>
+#include <stddef.h>
 
 #ifdef _WIN32
 #define U5API __declspec(dllexport)
@@ -62,5 +63,9 @@ U5API void     u5_request_stop(u5cpu *c);                 /* make the current/ne
 U5API void     u5_branch(u5cpu *c, uint32_t addr);        /* set pc; bit 0 = Thumb */
 U5API int      u5_va2pa(u5cpu *c, uint32_t va, uint32_t *pa);   /* 1 = mapped (permissions ignored) */
 U5API int      u5_mmu_on(const u5cpu *c);
+
+/* Snapshot support: io(ctx, field, size) copies the field to or from a stream, in a fixed order. */
+typedef void (*u5_io_fn)(void *ctx, void *p, size_t n);
+U5API void     u5_state_io(u5cpu *c, u5_io_fn io, void *ctx, int loading);
 
 #endif

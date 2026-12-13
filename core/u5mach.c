@@ -537,3 +537,106 @@ int u5m_run(u5m *m, uint64_t ticks)
     }
     return m->halted;
 }
+
+/* ------------------------------------------------------------------ snapshot */
+#define SNAP_MAGIC 0x31435535u            /* "U5C1" */
+typedef struct { uint8_t *p; size_t n, cap, pos; int loading, err; } u5snap;
+
+static void snap_io(void *ctx, void *p, size_t n)
+{
+    u5snap *S = (u5snap *)ctx;
+    if (S->err) return;
+    if (S->loading) {
+        if (S->pos + n > S->n) { S->err = 1; return; }
+        memcpy(p, S->p + S->pos, n); S->pos += n;
+    } else {
+        if (S->n + n > S->cap) {
+            size_t nc = S->cap ? S->cap * 2 : (1u << 20); uint8_t *np;
+            while (nc < S->n + n) nc *= 2;
+            np = (uint8_t *)realloc(S->p, nc);
+            if (!np) { S->err = 1; return; }
+            S->p = np; S->cap = nc;
+        }
+        memcpy(S->p + S->n, p, n); S->n += n;
+    }
+}
+/* big memories: 4 KiB pages, all-zero pages are skipped */
+static void snap_mem(u5snap *S, uint8_t *mem, size_t size)
+{
+    size_t off;
+    for (off = 0; off < size && !S->err; off += 4096) {
+        size_t n = size - off < 4096 ? size - off : 4096; uint8_t nz = 0;
+        if (!S->loading) { size_t i; for (i = 0; i < n; i++) if (mem[off + i]) { nz = 1; break; } }
+        snap_io(S, &nz, 1);
+        if (nz) snap_io(S, mem + off, n);
+        else if (S->loading) memset(mem + off, 0, n);
+    }
+}
+
+static void snap_state(u5m *m, u5snap *S)
+{
+    int d, i; uint32_t magic = SNAP_MAGIC, cnt, row; uint8_t blank[NAND_FULL];
+    #define F(x) snap_io(S, &(x), sizeof(x))
+    magic = SNAP_MAGIC; F(magic);
+    if (S->loading && magic != SNAP_MAGIC) { S->err = 1; return; }
+    u5_state_io(m->cpu, snap_io, S, S->loading);
+    snap_mem(S, m->lo, RAM_LO_SIZE); snap_mem(S, m->dram, DRAM_SIZE); snap_mem(S, m->hivec, HIVEC_SIZE);
+    snap_mem(S, m->plain, PLAIN_SIZE); snap_mem(S, m->mmio, MMIO_SIZE);
+    for (d = 0; d < NDEV; d++) snap_mem(S, (uint8_t *)m->r[d], 0x1000 * 4);
+    F(m->t); F(m->ev); F(m->nev); F(m->seq); F(m->pending); F(m->irq_count); F(m->last_irq);
+    F(m->tick_on); F(m->wfi_seen); F(m->idle_ticks);
+    F(m->poll); F(m->unmodelled_seen); F(m->stat_rd); F(m->stat_wr);
+    F(m->tim_due); F(m->tim_has); F(m->tim_gen); F(m->tim_step); F(m->tim_prog);
+    F(m->apbh_phore); F(m->apbh_busy); F(m->apbx_phore); F(m->apbx_dac_busy); F(m->apbx_dac_gen);
+    F(m->dcp_keys); F(m->dcp_kidx); F(m->dcp_kword); F(m->digctl_us); F(m->digctl_has); F(m->rtc_secbase);
+    F(m->lradc_ch); F(m->lradc_running); F(m->lradc_period);
+    F(m->nand_ecc_reads); F(m->aux_size); F(m->lcd_bytes); F(m->uart_n);
+    F(m->rom_calls); F(m->rom_unknown); F(m->rom_unknown_total);
+    F(m->drives); F(m->ndrives); F(m->patched);
+    F(m->log_fn); F(m->media_init_wrapper); F(m->media_table); F(m->drive_table); F(m->drive_count);
+    F(m->drive_objs); F(m->media_api); F(m->drive_api); F(m->stat_aborts);
+    /* NAND chip: registers, then the programmed rows only */
+    F(m->nand.ident); F(m->nand.cmd); F(m->nand.addr); F(m->nand.naddr); F(m->nand.out); F(m->nand.outlen);
+    F(m->nand.optr); F(m->nand.prog); F(m->nand.has_prog); F(m->nand.prog_row); F(m->nand.col);
+    memset(blank, 0, sizeof blank);
+    if (S->loading) {
+        for (i = 0; i < (int)(NAND_PPB * NAND_BLOCKS); i++) { free(m->nand.store[i]); m->nand.store[i] = 0; }
+        F(cnt);
+        while (cnt-- && !S->err) {
+            F(row);
+            if (row >= NAND_PPB * NAND_BLOCKS) { S->err = 1; break; }
+            m->nand.store[row] = (uint8_t *)malloc(NAND_FULL);
+            if (!m->nand.store[row]) { S->err = 1; break; }
+            snap_io(S, m->nand.store[row], NAND_FULL);
+        }
+    } else {
+        cnt = 0; for (row = 0; row < NAND_PPB * NAND_BLOCKS; row++) if (m->nand.store[row]) cnt++;
+        F(cnt);
+        for (row = 0; row < NAND_PPB * NAND_BLOCKS; row++) if (m->nand.store[row]) { F(row); snap_io(S, m->nand.store[row], NAND_FULL); }
+    }
+    #undef F
+}
+
+uint8_t *u5m_save(u5m *m, uint64_t *len)
+{
+    u5snap S; memset(&S, 0, sizeof S);
+    snap_state(m, &S);
+    if (S.err) { free(S.p); *len = 0; return 0; }
+    *len = S.n; return S.p;
+}
+void u5m_buf_free(void *p) { free(p); }
+
+int u5m_load(u5m *m, const uint8_t *data, uint64_t len)
+{
+    u5snap S; int i; memset(&S, 0, sizeof S);
+    S.p = (uint8_t *)data; S.n = (size_t)len; S.loading = 1;
+    snap_state(m, &S);
+    if (S.err) { u5i_halt(m, "snapshot load failed"); return -1; }
+    /* wiring that the snapshot does not carry */
+    m->halted = 0; m->halt_msg[0] = 0; m->frozen = 0; m->ic0 = u5_icount(m->cpu); m->slice_end = m->t;
+    u5_irq(m->cpu, m->pending != 0);
+    for (i = 0; i < STORAGE_NSTUB; i++) u5_hle_add(m->cpu, STORAGE_STUB + 4 * (uint32_t)i);
+    if (m->log_fn) u5_hle_add(m->cpu, m->log_fn);
+    if (m->media_init_wrapper) u5_hle_add(m->cpu, m->media_init_wrapper);
+    return 0;
+}

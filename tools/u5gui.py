@@ -25,6 +25,8 @@ KEYS = {'Up': 'up', 'Down': 'down', 'Left': 'left', 'Right': 'right',
         'Return': 'ok', 'space': 'ok', 'Escape': 'back', 'BackSpace': 'back',
         'm': 'more', 'M': 'more', 'Tab': 'more'}
 SAVE = os.path.join(HERE, '..', 'data', 'gui_save.snap')
+SAVE_C = os.path.join(HERE, '..', 'data', 'gui_save.csnap')      # F5 with the C core
+DEFAULT_C = os.path.join(HERE, '..', 'data', 'c_player.csnap')   # the player screen, made by core/test/boot_c.py
 
 
 class LivePanel(panel.Recorder):
@@ -135,6 +137,46 @@ class Emulator(threading.Thread):
         self.halt = m.halt
 
 
+class CEmulator(threading.Thread):
+    """Same interface as Emulator, running the portable C core (core/u5c.py). Snapshots are .csnap files."""
+    def __init__(self, snap, audio):
+        super().__init__(daemon=True)
+        sys.path.insert(0, os.path.join(HERE, '..', 'core'))
+        import u5c; self.u5c = u5c
+        self.panel = LivePanel()
+        self.m = u5c.Machine(panel_obj=self.panel, verbose=False)
+        if snap and os.path.exists(snap): self.m.load(snap)
+        else: self.boot_note = 'no snapshot: booting from the firmware'; self.m.boot()
+        self.audio = audio; self.held = []; self.cmds = collections.deque()
+        self.stop = False; self.frame = None; self.ratio = 1.0; self.halt = None; self.save_msg = None
+    def button(self, name, down): self.cmds.append(('btn', name, down))
+    def request_save(self): self.cmds.append(('save',))
+    def run(self):
+        m = self.m; TPS = self.u5c.TPS; chunk = TPS // 100
+        wall0 = time.perf_counter(); virt0 = m.t; last = [wall0, m.t]
+        while not self.stop and not m.halt:
+            while self.cmds:
+                c = self.cmds.popleft()
+                if c[0] == 'btn':
+                    _, name, down = c
+                    if down and name not in self.held: self.held.append(name)
+                    if not down and name in self.held: self.held.remove(name)
+                    m.button(self.held[-1] if self.held else None)
+                elif c[0] == 'save':
+                    self.save_msg = f'snapshot saved ({m.save(SAVE_C)} bytes)'
+            behind = virt0 + (time.perf_counter() - wall0) * TPS - m.t
+            if behind > TPS: wall0 = time.perf_counter(); virt0 = m.t; behind = 0     # >1 s late: stop catching up
+            if behind <= 0: time.sleep(0.002)
+            else: m.run(min(behind, 2 * chunk))
+            now = time.perf_counter()
+            if now - last[0] >= 1.0: self.ratio = (m.t - last[1]) / TPS / (now - last[0]); last[:] = [now, m.t]
+            if m.pcm: self.audio.feed(bytes(m.pcm), m.rate); del m.pcm[:]
+            p = self.panel; p.flush()
+            if p.frames: self.frame = p.frames[-1]
+            p.trim()
+        self.halt = m.halt
+
+
 class App:
     SCALE = 4
     def __init__(self, root, emu, audio):
@@ -182,9 +224,14 @@ class App:
 
 
 def main():
-    snap = sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, '..', 'data', 'nowplaying.snap')
-    if not os.path.exists(snap): raise SystemExit(f'snapshot not found: {snap}  (make one with u5player.py boot)')
-    audio = Audio(); emu = Emulator(snap, audio)
+    args = [a for a in sys.argv[1:] if not a.startswith('--')]
+    if '--py' in sys.argv:                                # the old Python+Unicorn emulator (.snap files)
+        snap = args[0] if args else os.path.join(HERE, '..', 'data', 'nowplaying.snap')
+        if not os.path.exists(snap): raise SystemExit(f'snapshot not found: {snap}  (make one with u5player.py boot)')
+        audio = Audio(); emu = Emulator(snap, audio)
+    else:                                                 # the C core (.csnap files; none = boot from the firmware)
+        snap = args[0] if args else SAVE_C if os.path.exists(SAVE_C) else DEFAULT_C
+        audio = Audio(); emu = CEmulator(snap, audio)
     root = tk.Tk(); App(root, emu, audio); emu.start(); root.mainloop()
 
 

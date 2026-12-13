@@ -873,3 +873,18 @@ int u5_va2pa(u5cpu *s, uint32_t va, uint32_t *pa)  /* table walk only: access pe
     return 1;
 }
 int u5_mmu_on(const u5cpu *s) { return (int)(s->sctlr & 1); }
+
+/* Snapshot: every architectural field goes through one callback in a fixed order, so saving and loading
+ * (io copies p<->stream) can never disagree. Host-side wiring (RAM regions, MMIO and HLE hooks) is not part of it. */
+void u5_state_io(u5cpu *s, u5_io_fn io, void *ctx, int loading)
+{
+    #define F(x) io(ctx, &(x), sizeof(x))
+    F(s->r); F(s->nf); F(s->zf); F(s->cf); F(s->vf); F(s->qf);
+    F(s->thumb); F(s->imask); F(s->fmask); F(s->mode);
+    F(s->b_sp); F(s->b_lr); F(s->b_spsr); F(s->usr_r8_12); F(s->fiq_r8_12);
+    F(s->sctlr); F(s->ttbr); F(s->dacr); F(s->fsr); F(s->ifsr); F(s->far_); F(s->pid);
+    F(s->cp15); F(s->irq_line); F(s->stop_pc); F(s->icount);
+    F(s->bus_addr); F(s->tf_status); F(s->tf_dom); F(s->exc_count);
+    #undef F
+    if (loading) { tlb_flush(s); s->ev = 0; s->stop_req = 0; }
+}
