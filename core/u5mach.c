@@ -220,12 +220,47 @@ static void log_print(u5m *m)
 }
 
 /* ------------------------------------------------------------------ boot-ROM export HLE */
+/* Export #28: mix 'nch' stereo streams with Q15 gains into dst (the player's software volume / playback gain).
+ * Same contract as the firmware's own 3- and 4-channel versions (0x1241A4 / 0x124280): r0 = nch, r1 = frames,
+ * r2 -> table of {u32 src, i16 gain, pad}, 8 bytes each, r3 = dst. Samples are packed 16-bit L (low) / R (high).
+ * Per channel and frame: out = hi16(sat32(2 * sum(sample * gain))). */
+static void rom_mix(u5m *m, uint32_t nch, uint32_t frames, uint32_t tab, uint32_t dst)
+{
+    uint32_t *src[4] = {0, 0, 0, 0}, *out; int16_t gain[4]; uint32_t c, i;
+    if (nch < 1 || nch > 4 || !frames || frames > 16384) return;
+    out = (uint32_t *)malloc((size_t)frames * 4);
+    if (!out) return;
+    for (c = 0; c < nch; c++) {
+        uint32_t e[2]; src[c] = (uint32_t *)calloc(frames, 4);
+        if (!src[c] || u5i_vread(m, tab + 8 * c, e, 8)) { gain[c] = 0; continue; }
+        gain[c] = (int16_t)(e[1] & 0xFFFF);
+        if (u5i_vread(m, e[0], src[c], frames * 4)) memset(src[c], 0, (size_t)frames * 4);
+    }
+    for (i = 0; i < frames; i++) {
+        uint32_t accl = 0, accr = 0; int64_t l, r;
+        for (c = 0; c < nch; c++) {
+            if (!src[c]) continue;
+            accl += (uint32_t)((int32_t)(int16_t)(src[c][i] & 0xFFFF) * (int32_t)gain[c]);
+            accr += (uint32_t)((int32_t)(int16_t)(src[c][i] >> 16) * (int32_t)gain[c]);
+        }
+        l = (int64_t)(int32_t)accl * 2; r = (int64_t)(int32_t)accr * 2;
+        if (l > 0x7FFFFFFF) l = 0x7FFFFFFF; else if (l < -0x80000000LL) l = -0x80000000LL;
+        if (r > 0x7FFFFFFF) r = 0x7FFFFFFF; else if (r < -0x80000000LL) r = -0x80000000LL;
+        out[i] = ((uint32_t)r & 0xFFFF0000u) | (((uint32_t)l >> 16) & 0xFFFFu);
+    }
+    u5i_vwrite(m, dst, out, frames * 4);
+    for (c = 0; c < nch; c++) free(src[c]);
+    free(out);
+}
+
 static void rom_call(u5m *m, int i)
 {
     uint32_t r[4], out0 = 0, out1 = 0; int k, has1 = 0;
     for (k = 0; k < 4; k++) r[k] = u5_get_reg(m->cpu, k);
     m->rom_calls[i]++;
-    if (i == 27) {                                          /* soft-float double multiply (r1:r0) * (r3:r2) */
+    if (i == 28) {                                          /* software volume: mix r0 streams with Q15 gains */
+        rom_mix(m, r[0], r[1], r[2], r[3]);
+    } else if (i == 27) {                                          /* soft-float double multiply (r1:r0) * (r3:r2) */
         double a, b, p; uint64_t ua = ((uint64_t)r[1] << 32) | r[0], ub = ((uint64_t)r[3] << 32) | r[2], up;
         memcpy(&a, &ua, 8); memcpy(&b, &ub, 8); p = a * b; memcpy(&up, &p, 8);
         out0 = (uint32_t)up; out1 = (uint32_t)(up >> 32); has1 = 1;

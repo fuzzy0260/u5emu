@@ -17,9 +17,13 @@ sys.path.insert(0, HERE)
 import tkinter as tk
 import numpy as np
 from PIL import ImageTk
-import u5machine as U, u5player, panel, snapshot
+import panel
+try:                                               # only the old Python+Unicorn backend (--py) needs these
+    import u5machine as U, u5player, snapshot
+except ImportError:
+    U = u5player = snapshot = None
 
-INSNS_PER_SEC = U.INSNS_PER_SEC
+INSNS_PER_SEC = U.INSNS_PER_SEC if U else 100_000_000
 CHUNK = INSNS_PER_SEC // 100                      # 10 ms of virtual time per step
 KEYS = {'Up': 'up', 'Down': 'down', 'Left': 'left', 'Right': 'right',
         'Return': 'ok', 'space': 'ok', 'Escape': 'back', 'BackSpace': 'back',
@@ -77,6 +81,8 @@ class Audio:
             chunk = (np.frombuffer(chunk, '<i2') * self.gain).astype('<i2').tobytes()
         out[:len(chunk)] = chunk
         out[len(chunk):] = bytes(need - len(chunk))
+    def flush(self):
+        with self.lock: self.buf.clear(); self.playing = False
     def close(self):
         if self.stream:
             try: self.stream.stop(); self.stream.close()

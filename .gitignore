@@ -10,8 +10,11 @@ data/
 *.vhd
 *.bin
 
-# machine snapshots hold firmware memory
+# machine snapshots hold firmware memory; the app profile holds snapshots and the user's drive contents
 *.snap
+*.csnap
+*.ovl
+profile/
 
 # generated output
 screens/

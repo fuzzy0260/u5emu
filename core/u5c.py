@@ -120,6 +120,41 @@ class Machine:
         s = self.lib.u5m_stat
         return dict(reads=s(self.m, 0), writes=s(self.m, 1), aborts=s(self.m, 2), unmodelled=s(self.m, 3), rom_unknown=s(self.m, 4))
 
+    # ---- persistent drive writes: the image files stay untouched, changed sectors live in <dir>/drive<N>.ovl
+    OVL_MAGIC = b'U5OV'
+
+    def load_overlays(self, d):
+        import struct
+        for slot, (_, _, _, b) in enumerate(self.drives):
+            p = os.path.join(d, f'drive{slot}.ovl')
+            if not os.path.exists(p): continue
+            data = open(p, 'rb').read()
+            if data[:4] != self.OVL_MAGIC: continue
+            ss, n = struct.unpack_from('<II', data, 4)
+            if ss != b.sector: continue
+            pos = 12; ov = {}
+            for _ in range(n):
+                if pos + 4 + ss > len(data): ov = None; break      # truncated file: ignore it
+                sec, = struct.unpack_from('<I', data, pos); ov[sec] = data[pos + 4:pos + 4 + ss]; pos += 4 + ss
+            if ov is not None: b.overlay = ov
+
+    def save_overlays(self, d):
+        import struct
+        os.makedirs(d, exist_ok=True)
+        for slot, (_, _, _, b) in enumerate(self.drives):
+            p = os.path.join(d, f'drive{slot}.ovl')
+            if not b.overlay:
+                if os.path.exists(p): os.remove(p)
+                continue
+            tmp = p + '.tmp'
+            with open(tmp, 'wb') as f:
+                f.write(self.OVL_MAGIC + struct.pack('<II', b.sector, len(b.overlay)))
+                for sec, buf in sorted(b.overlay.items()): f.write(struct.pack('<I', sec) + buf)
+            os.replace(tmp, p)
+
+    def close(self):
+        if self.m: self.lib.u5m_free(self.m); self.m = None
+
     # ---- snapshots (C format, not compatible with the old Python .snap files)
     def save(self, path):
         n = C.c_uint64(0); p = self.lib.u5m_save(self.m, C.byref(n))

@@ -482,3 +482,28 @@ DACSRR로 Fs 계산(6MHz*BASEMULT/(8*(HOLD+1)*(INT+FRAC/8196))). 재생된 PCM�
 - `core/u5c.py`: ctypes 래퍼(드라이브 오버레이, 호스트 콜백, save/load). `boot_c.py`와 `u5gui.py`가 공유합니다.
 - `u5gui.py`는 기본이 C 코어(`CEmulator`), `--py`가 예전 경로. 창 없이 돌린 실시간 시험: 재생 중 속도 100%, 프로세스 CPU 약 30%(코어 하나 기준), 48 kHz 소리 정상 입력, 화면 ▶ 00:00:11.
 - 비교(재생 중): Python+Unicorn은 코어를 가득 쓰고도 약 45%였습니다.
+
+## Everyday app (tools/u5app.py), ROM export #28, open issues
+
+**tools/u5app.py** boots the firmware (no snapshot needed) and keeps a profile in `emu/profile/` (`--profile DIR`):
+`drive0.ovl` / `drive2.ovl` (sectors the player wrote) and `resume.csnap` (machine state). Start-up resumes from
+`resume.csnap`; File > Power cycle cold-boots, Factory reset wipes the profile. Autosave every 60 s and on quit.
+The profile holds firmware memory and the user's drive contents, so it is git-ignored.
+
+Known limit: a *cold* boot on top of a saved overlay still shows the first-run character screen, so settings survive
+only through the resume snapshot. Cause not found: the boot logs "Device certificate is improper" (it looks for
+`c:/devcert.dat`, a per-device WMDRM certificate we do not have; do not forge it), but the drive is not wiped and the
+setup flag is still not restored. Power key (PSWITCH) is not modelled; settings may be written at power-off.
+
+**ROM export #28 = software volume mixer.** Volume 8 and below is split into a -84 dB master plus a software gain,
+and the firmware calls `#28(nch, frames, table, dst)`; the table holds `{u32 src, i16 gain, pad}` x nch (8 bytes each),
+samples are packed 16-bit stereo, `out = hi16(sat32(2 * sum(sample * gain)))`. Read off the firmware's own 3- and
+4-channel versions (0x1241A4 / 0x124280). Unimplemented, it returned 0, the decoder output froze and the DAC replayed a
+568-value loop ("sound drags") from volume 8 down. Implemented in `rom_mix()` (core/u5mach.c); the volume sweep 14 -> 0
+now gives varying PCM at every step.
+
+**Open: playback time display alternates between a 1x and a ~2x clock** (seen on 44.1 and 48 kHz tracks; the C
+machine and a snapshot of it). Whole LCD frames alternate, so two values are drawn. Ruled out by experiment: timer
+period (OS tick 0x13C34 counts exactly 100/s), the DIGCTL microsecond counter (only 30 reads/s), the APBX DAC buffer
+address (read 250/s, value irrelevant), CPU/TLB caches. Not yet tried: whether the Python+Unicorn oracle shows it
+too, and tracing which code writes the displayed seconds.
