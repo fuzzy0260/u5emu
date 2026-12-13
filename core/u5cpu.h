@@ -58,5 +58,9 @@ U5API void     u5_set_cp15(u5cpu *c, int crn, int crm, int opc2, uint32_t v);
 U5API uint32_t u5_bus_addr(const u5cpu *c);               /* address of the last bus error */
 U5API uint32_t u5_exc_count(const u5cpu *c, int kind);    /* 1 und, 2 swi, 3 pabt, 4 dabt, 5 irq */
 U5API void     u5_tlb_flush(u5cpu *c);
+U5API void     u5_request_stop(u5cpu *c);                 /* make the current/next u5_run return U5_STOP_COUNT soon */
+U5API void     u5_branch(u5cpu *c, uint32_t addr);        /* set pc; bit 0 = Thumb */
+U5API int      u5_va2pa(u5cpu *c, uint32_t va, uint32_t *pa);   /* 1 = mapped (permissions ignored) */
+U5API int      u5_mmu_on(const u5cpu *c);
 
 #endif

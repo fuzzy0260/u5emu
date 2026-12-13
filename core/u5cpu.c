@@ -26,7 +26,7 @@ struct u5cpu {
     u5_hle_fn hle; void *hle_ud; uint8_t hle_bits[8192]; int hle_cnt;
     u5tlb tlb[TLB_N];
     uint32_t ftag; const uint8_t *fhost; int fvalid;
-    int ev; uint32_t bus_addr;
+    int ev; uint32_t bus_addr; int stop_req;
     uint32_t tf_status, tf_dom;          /* last translation fault */
     uint32_t exc_count[8];
 };
@@ -337,7 +337,7 @@ static inline void set_pc_iw(u5cpu *s, uint32_t v)
 static uint32_t cp15_read(u5cpu *s, uint32_t crn, uint32_t crm, uint32_t opc2)
 {
     switch (crn) {
-    case 0:  return opc2 == 0 ? 0x41069265u : opc2 == 1 ? 0x1D112152u : 0;
+    case 0:  return opc2 == 0 ? 0x41069265u : opc2 == 1 ? 0x01DD20D2u : 0;
     case 1:  return opc2 == 0 ? s->sctlr : s->cp15[(crn << 7) | (crm << 3) | opc2];
     case 2:  return s->ttbr;
     case 3:  return s->dacr;
@@ -791,7 +791,8 @@ static inline int hle_hit(const u5cpu *s, uint32_t pc)
 
 int u5_run(u5cpu *s, uint64_t max)
 {
-    while (max) {
+    s->stop_req = 0;
+    while (max && !s->stop_req) {
         uint32_t pc;
         int ev;
         if (s->irq_line && !s->imask) { take_exc(s, EV_IRQ, s->r[15] + 4); max--; s->icount++; continue; }
@@ -828,7 +829,7 @@ void u5_reset(u5cpu *s)
     s->nf = s->zf = s->cf = s->vf = s->qf = 0;
     s->thumb = 0; s->imask = 1; s->fmask = 1; s->mode = 0x13;
     memset(s->b_sp, 0, sizeof s->b_sp); memset(s->b_lr, 0, sizeof s->b_lr); memset(s->b_spsr, 0, sizeof s->b_spsr);
-    s->sctlr = 0x00050078u; s->ttbr = 0; s->dacr = 0; s->fsr = s->ifsr = s->far_ = s->pid = 0;
+    s->sctlr = 0x00090078u; s->ttbr = 0; s->dacr = 0; s->fsr = s->ifsr = s->far_ = s->pid = 0;
     memset(s->cp15, 0, sizeof s->cp15);
     s->irq_line = 0; s->ev = 0;
     tlb_flush(s);
@@ -858,3 +859,17 @@ void u5_set_cp15(u5cpu *s, int crn, int crm, int opc2, uint32_t v) { cp15_write(
 uint32_t u5_bus_addr(const u5cpu *s) { return s->bus_addr; }
 uint32_t u5_exc_count(const u5cpu *s, int kind) { return (kind >= 0 && kind < 8) ? s->exc_count[kind] : 0; }
 void u5_tlb_flush(u5cpu *s) { tlb_flush(s); }
+void u5_request_stop(u5cpu *s) { s->stop_req = 1; }
+void u5_branch(u5cpu *s, uint32_t a)             /* BX-style: bit 0 selects Thumb */
+{
+    s->thumb = a & 1;
+    s->r[15] = a & (s->thumb ? ~1u : ~3u);
+}
+int u5_va2pa(u5cpu *s, uint32_t va, uint32_t *pa)  /* table walk only: access permissions are ignored */
+{
+    u5tlb *e = tlb_get(s, va);
+    if (!e) return 0;
+    *pa = e->pbase | (va & 0x3FF);
+    return 1;
+}
+int u5_mmu_on(const u5cpu *s) { return (int)(s->sctlr & 1); }

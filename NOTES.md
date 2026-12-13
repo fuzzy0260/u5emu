@@ -459,3 +459,12 @@ DACSRR로 Fs 계산(6MHz*BASEMULT/(8*(HOLD+1)*(INT+FRAC/8196))). 재생된 PCM�
 
 의도적 차이/미구현: FCSE(PID) 주소 변환, 정렬 폴트(SCTLR.A), 캐시·쓰기버퍼(전부 no-op), 데이터 abort FAR는 접근 주소(Python 쪽 근사와 다를 수 있음), MCRR/MRRC·코프로세서 0~14는 undef.
 다음: 펌웨어 부팅 하네스(`core/` 호스트 + MMIO)와 Unicorn 트레이스 비교.
+
+
+## C 코어 2단계: C 머신이 펌웨어를 부팅 (2026-12-13)
+
+- `core/u5mach.c`(메모리 맵, MMIO 디코드, 이벤트 큐, 부트 로더, ROM·드라이브 HLE)와 `core/u5dev.c`(주변장치)를 순수 C로 작성했습니다. 호스트 연동은 `u5host` 콜백(로그, 드라이브 읽기/쓰기, LCD 바이트, 오디오 PCM)뿐입니다.
+- `core/test/boot_c.py`가 ctypes로 DLL을 불러 `decrypted_157/sec2_play.bin`을 부팅합니다. 드라이브는 휘발(메모리 오버레이)입니다.
+- 결과: 가상 8초 부팅이 실제 약 7초(실시간의 112%)에 끝나고 첫 실행 설정 화면(캐릭터 선택)까지 갑니다. Python+Unicorn은 같은 구간에 훨씬 오래 걸렸습니다.
+- Python과 같은 로그: `ERROR: 0xf021300a`, 데이터 드라이브 섹터 2049 쓰기, 체크디스크.
+- 모델링 안 된 레지스터를 처음 읽으면 `[mmio] unmodelled read`로 남깁니다(ICOLL 제외). 잡음 버그의 교훈입니다.
