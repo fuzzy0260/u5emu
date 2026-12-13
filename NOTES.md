@@ -314,3 +314,31 @@ TIMCOUNTn(FIXED_COUNT 쓰기, RUNNING_COUNT 읽기), 만료 시 IRQ 28+n, RELOAD
 - 부팅: Boot sequence complete 3.39초(가상), 실제 시간 약 55초.
 - 스냅샷 새로 만듦(이전 것은 가짜 틱 상태라 모두 폐기): data/menu.snap(첫 실행 캐릭터 화면), data/nowplaying.snap(재생 화면).
 - 남은 것: 재생 시간이 00:00:00에서 안 움직임(오디오 출력 미구현), 키음 파일 오류(cmp_beep_ReadFile).
+## Phase 6-1 (2026-12-13) — 오디오 출력: APBX DMA + AUDIOOUT(DAC)
+
+**관찰**: 재생 버튼을 눌러도 오디오 블록 접근이 없었음. DAC는 부팅 중(3.5초) 이미 설정되고 시작됨:
+AUDIOOUT CTRL(WORD_LENGTH 16비트, RUN), DACSRR=0x10110037(= 44100 Hz), APBX ch1 NXTCMDAR=0x25B80, SEMA+=12.
+APBX를 모델링하지 않아 첫 버퍼가 끝나지 않았고, 플레이어는 DAC 버퍼 자리가 나기를 계속 기다리고 있었음.
+
+**DAC DMA 링**: 디스크립터 3개(0x25B80→0x25B9C→0x25BB8→처음), 각 768바이트(192 스테레오 프레임, 44.1k에서 4.35ms),
+cmd 0x0300000E(DMA_READ, CHAIN, IRQONCMPLT, 세마포어 감소 없음 = 끝없이 도는 링).
+- IRQ 5 = DAC DMA 완료(ISR 표 0x14300, 항목 8바이트 {fn, ctx}). 핸들러 0x22320: ch1 BAR(0x800240E0)로 재생 위치를 읽고,
+  채운 버퍼 수만큼 SEMA를 올리고, CTRL1 CLR 2, IRQ 5 다시 허용. 링 정보 ctx 0x18874 {start 0x25000, size 0x900, wr, rd}.
+- 등록된 IRQ: 0, 3, 4(헤드폰 단락 감지, 0x1AE8AE), 5(DAC DMA), 26(APBX ch3), 27, 28(OS 틱), 29(timer1), 43(버튼), 45(LCD DMA), 46.
+
+**구현 (u5machine)**: APBX(APBH와 같은 레이아웃; ch1만 데이터 이동: 디스크립터마다 버퍼를 읽어 AUDIOOUT에 넘기고,
+샘플레이트 기준 시간 뒤 완료 → CTRL1 bit1, IRQ 5, CHAIN이면 다음). AUDIOOUT은 쓰기만 추적(읽기는 기존 RAM 폴백),
+DACSRR로 Fs 계산(6MHz*BASEMULT/(8*(HOLD+1)*(INT+FRAC/8196))). 재생된 PCM은 m.pcm, u5player가 screens/run/audio.wav로 저장.
+
+**결과**: 재생하면 시간이 흐르고, 20초 재생에서 실제 음악 PCM 20.8초가 녹음됨(0.6초부터 소리, 반복 블록 없음).
+
+**남은 문제 = ROM 샘플레이트 변환기 (#33, #34)**
+- 곡은 48 kHz/192 kbps MP3, DAC는 44.1 kHz 고정. 디코더 출력은 ROM SRC를 거쳐 DAC 링으로 감.
+- 유일한 사용처: pvmi 0x100C0C(래퍼 0x100D02=#33, 0x100D0A=#34). 바깥 루프 0x100A70(호출원 play 0x2298E, 16프레임씩).
+- #33(rb) = 링에 든 양, #34(ctx, dst_rb, n_in, src_rb, n_out) = 변환. 비율 표 pvmi 0x100CF0(Q14): 0~4 = 0x3A0D(40000/44100),
+  5 = 0x1000, 6 = 0x2000, 7 = 0x45A9(48000/44100). 현재 state 7(ctx+0x77C).
+- 구조체: rbA(0x356D4) {base 0x37CE4, size 0x900, 0x900, 0x6C0, pos, ...}, rbB(0x356E8) {입력 포인터(+0x40씩), 0x12, -1, 0, 0, 48000, 2, 48000, ...}.
+- 스텁이 0을 돌려주면 0x100C0C가 0 → 한쪽 경로는 단순 복사(0x100624), 다른 경로는 입력만 넘기고 출력 없음.
+  그래서 지금 녹음된 소리는 제대로 변환되지 않은 상태. 화면 시간이 실제보다 빨리 감(20초 재생에 37초 표시),
+  디코더가 파일을 실시간의 약 1.3배로 읽음(5초에 약 155 KiB, 192 kbps면 117 KiB).
+- 다음: #33/#34 계약을 확정해 선형 보간(또는 더 나은) 리샘플러로 구현.

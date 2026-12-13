@@ -4,7 +4,8 @@
   python u5player.py press <snapshot> KEYS...    resume, press keys in order, save screens
 
 KEYS are ladder steps 0..6 or names once known (see BUTTONS), each optionally
-'name*hold_ms' ; 'wait:ms' just lets time pass. Screens go to emu/screens/run/.
+'name*hold_ms' ; 'wait:ms' just lets time pass. Screens go to emu/screens/run/,
+and whatever the DAC played to audio.wav there.
 Drives are volatile (nothing written to the image files) so a snapshot stays valid.
 """
 import os, sys
@@ -32,6 +33,13 @@ def make(echo=False):
     m.rom = rom.RomHLE(m)
     m.devs[U.LCDIF.base].panel = panel.Recorder()
     return m
+
+
+def save_wav(path, pcm, rate):
+    """16-bit stereo PCM as the DAC played it."""
+    import wave
+    with wave.open(path, 'wb') as w:
+        w.setnchannels(2); w.setsampwidth(2); w.setframerate(rate); w.writeframes(bytes(pcm))
 
 
 def step_of(key):
@@ -64,6 +72,9 @@ def main():
         P.flush(); shots.append((f'{i + 1:02d}_{k.replace(":", "-").replace("*", "x")}', P.frames[-1] if P.frames else None))
     for name, f in shots:
         if f: panel.to_image(f).save(os.path.join(out, name + '.png'))
+    if any(m.pcm):                       # something other than silence reached the DAC
+        save_wav(os.path.join(out, 'audio.wav'), m.pcm, m.pcm_rate)
+        print(f'[audio] {len(m.pcm) // 4 / m.pcm_rate:.2f} s at {m.pcm_rate} Hz -> audio.wav')
     if os.environ.get('U5_SAVE'):
         print('[snapshot]', snapshot.save(m, os.environ['U5_SAVE']), 'bytes ->', os.environ['U5_SAVE'])
     for t, s in m.log[-8:]: print(f'[fw t={t / 1e8:7.3f}s] {s}')

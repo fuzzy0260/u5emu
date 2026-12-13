@@ -28,6 +28,7 @@ RAM_LO = (0x0, 0x400000); DRAM = (0x40000000, 0x4000000); MMIO = (0x80000000, 0x
 HIVEC = (0xFFFF0000, 0x10000); RETTRAP = 0xF0000000; UNTIL = 0xF0000800; STACK0 = 0x3FF00
 
 IRQ_GPMI_DMA, IRQ_ECC8, IRQ_TIMER0 = 13, 21, 28
+IRQ_DAC_DMA = 5               # APBX ch1 (DAC); handler 0x22320 in the player
 IRQ_LCDIF_DMA = 45
 TICK_INSNS = 100_000          # OS tick period in virtual instructions (~1 ms @ 100 MIPS)
 DMA_DELAY = 1500
@@ -355,6 +356,100 @@ class APBH(Device):
         self.r[0x10] |= 1 << n
         if (self.r[0x10] >> (8 + n)) & 1:
             self.m.raise_irq(IRQ_GPMI_DMA if n >= 4 else (IRQ_LCDIF_DMA if n == 0 else 0))
+
+
+class APBX(Device):
+    """APBX DMA, same register layout as APBH: CTRL1 bit n = channel n command complete,
+    bit 8+n = its IRQ enable; channel n registers at 0x40 + n*0x70 (CURCMDAR, NXTCMDAR,
+    CMD, BAR, SEMA). Only channel 1 (DAC) moves data: it streams its descriptor ring into
+    AUDIOOUT at the DAC sample rate, keeps BAR on the buffer being played (the player's
+    IRQ 5 handler measures its position from it) and raises IRQ 5 after each buffer."""
+    base = 0x80024000; name = 'APBX'
+    SCT = (0x00, 0x10, 0x20)
+    DAC = 1
+    def __init__(self, m):
+        super().__init__(m); self.phore = [0] * 8; self.dac_busy = False; self.dac_gen = 0
+    def ch(self, off):
+        if off < 0x40: return None, None
+        n, r = divmod(off - 0x40, 0x70)
+        return (n, r) if n < 8 else (None, None)
+    def reg(self, n, r): return 0x40 + n * 0x70 + r
+    def read(self, off):
+        n, r = self.ch(off)
+        if n is not None and r == 0x40: return (self.phore[n] & 0xFF) << 16
+        return self.r[off]
+    def write(self, off, val, raw, kind):
+        n, r = self.ch(off)
+        if n is not None and r == 0x40:                      # SEMA: increment
+            self.phore[n] = (self.phore[n] + (raw & 0xFF)) & 0xFF
+            if n == self.DAC and not self.dac_busy: self._dac_begin(self.r[self.reg(n, 0x10)])
+            return True
+        if off == 0x00:                                      # CTRL0[23:16] RESET_CHANNEL
+            rst = (val >> 16) & 0xFF
+            for c in range(8):
+                if (rst >> c) & 1:
+                    self.phore[c] = 0
+                    if c == self.DAC: self.dac_gen += 1; self.dac_busy = False
+            val &= ~(0xFF << 16)
+        self.r[off] = self.soft_reset_rule(off, val)
+        return True
+    def _dac_begin(self, cur):
+        if not cur or self.phore[self.DAC] == 0:
+            self.dac_busy = False; return
+        self.dac_busy = True
+        audio = self.m.devs[AUDIOOUT.base]
+        if not audio.running():                              # DAC stopped: FIFO full, wait
+            self.m.schedule(INSNS_PER_SEC // 1000, functools.partial(self._dac_wait, cur, self.dac_gen))
+            return
+        nxt, cmd, buf = struct.unpack('<III', bytes(self.m.uc.mem_read(cur, 12)))
+        n = self.DAC
+        self.r[self.reg(n, 0x00)] = cur; self.r[self.reg(n, 0x10)] = nxt
+        self.r[self.reg(n, 0x20)] = cmd; self.r[self.reg(n, 0x30)] = buf
+        xfer = cmd >> 16
+        data = bytes(self.m.uc.mem_read(buf, xfer)) if (cmd & 3) == 2 and xfer else b''
+        delay = audio.play(data)
+        self.m.schedule(max(1, delay), functools.partial(self._dac_end, cur, cmd, nxt, self.dac_gen))
+    def _dac_wait(self, cur, gen):
+        if gen == self.dac_gen: self._dac_begin(cur)
+    def _dac_end(self, cur, cmd, nxt, gen):
+        if gen != self.dac_gen: return
+        n = self.DAC
+        if cmd & 0x40: self.phore[n] = max(0, self.phore[n] - 1)     # SEMAPHORE
+        if cmd & 0x08:                                                 # IRQONCMPLT
+            self.r[0x10] |= 1 << n
+            if (self.r[0x10] >> (8 + n)) & 1: self.m.raise_irq(IRQ_DAC_DMA)
+        if cmd & 0x04: self._dac_begin(nxt)                            # CHAIN
+        else: self.dac_busy = False
+
+
+class AUDIOOUT(Device):
+    """DAC. Register reads keep the old RAM fallback (the init code reads back what it
+    wrote); writes are tracked here with SET/CLR/TOG applied, for RUN, WORD_LENGTH and
+    the sample rate. CTRL 0x00: [0] RUN, [6] WORD_LENGTH (1 = 16-bit samples).
+    DACSRR 0x20: [30:28] BASEMULT [26:24] SRC_HOLD [20:16] SRC_INT [12:0] SRC_FRAC,
+    Fs = 6 MHz * BASEMULT / (8 * (HOLD+1) * (INT + FRAC/8196)); the firmware's 0x10110037
+    gives 44100 Hz. Played PCM (16-bit stereo) is appended to m.pcm."""
+    base = 0x80048000; name = 'AUDIOOUT'
+    SCT = tuple(range(0x00, 0x110, 0x10))
+    def read(self, off): return None
+    def write(self, off, val, raw, kind):
+        self.r[off] = self.soft_reset_rule(off, val)
+    def running(self): return bool(self.r[0x00] & 1)
+    def rate(self):
+        v = self.r[0x20]
+        mult, hold, si, fr = (v >> 28) & 7, (v >> 24) & 7, (v >> 16) & 0x1F, v & 0x1FFF
+        if not mult or not (si or fr): return 44100
+        return 6_000_000 * mult / (8 * (hold + 1) * (si + fr / 8196))
+    def play(self, data):
+        """Take one DMA buffer; return how long the DAC needs for it, in instructions."""
+        if self.r[0x00] & 0x40:                         # 16-bit: L/R halfwords
+            frames = len(data) // 4; pcm = data[:frames * 4]
+        else:                                           # 32-bit words, sample in [31:16]
+            frames = len(data) // 8
+            pcm = b''.join(data[i + 2:i + 4] for i in range(0, frames * 8, 4))
+        if getattr(self.m, 'pcm', None) is not None: self.m.pcm += pcm
+        self.m.pcm_rate = round(self.rate())
+        return int(frames * INSNS_PER_SEC / self.rate())
 
 
 class ECC8(Device):
@@ -748,7 +843,9 @@ class Machine:
         self.devs = {d.base: d for d in (ICOLL(self), APBH(self), self.ecc8, self.gpmi,
                                          LCDIF(self), TIMROT(self), DUART(self), RTC(self),
                                          DIGCTL(self), POWER(self), PWM(self), DCP(self),
-                                         CLKCTRL(self), I2C(self), LRADC(self))}
+                                         CLKCTRL(self), I2C(self), LRADC(self),
+                                         APBX(self), AUDIOOUT(self))}
+        self.pcm = bytearray(); self.pcm_rate = 44100    # DAC output (not saved in snapshots)
         self.uart = bytearray(); self.persist_log = []
         # fixed values for otherwise-unmodelled registers (fallback path)
         self.fixed = {0x800440B0: 0x00000000}           # POWER status: no low-battery flags
