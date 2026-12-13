@@ -507,3 +507,12 @@ machine and a snapshot of it). Whole LCD frames alternate, so two values are dra
 period (OS tick 0x13C34 counts exactly 100/s), the DIGCTL microsecond counter (only 30 reads/s), the APBX DAC buffer
 address (read 250/s, value irrelevant), CPU/TLB caches. Not yet tried: whether the Python+Unicorn oracle shows it
 too, and tracing which code writes the displayed seconds.
+
+## TODO (deferred by the user)
+- Firmware volume has no effect on loudness above 8 (and volume 0 / mute still plays): the AUDIOOUT DAC volume
+  register (DACVOLUME, 0.5 dB steps, per channel), its mute bits and the DAC power/RUN state are not applied to the PCM
+  handed to the host. Model them in `audio_play` (core/u5dev.c) so the firmware's own volume works; the host keeps one
+  master volume only. The firmware logs `Volume=NN MST=(-xx)dbh` on each change, useful to check the dB mapping.
+  Volume 8 and below already works through ROM export #28.
+- The alternating 1x / 2x playback time also happened in the old Python build, so it is in the shared peripheral / ROM
+  model, not in the C port or the CPU.
