@@ -354,7 +354,7 @@ int u5d_read(u5m *m, int d, uint32_t off, uint32_t *v)
     case D_APBX: {
         if (off >= 0x40) { uint32_t n = (off - 0x40) / 0x70, reg = (off - 0x40) % 0x70; if (n < 8 && reg == 0x40) { *v = (m->apbx_phore[n] & 0xFF) << 16; return 1; } }
         *v = r[off >> 2]; return 1; }
-    case D_AUDIO: return 0;                                    /* read-back of what the init code wrote: RAM fallback */
+    case D_AUDIO: *v = r[off >> 2]; return 1;                   /* plain read-back (CTRL bit 6 WORD_LENGTH is read to convert bytes to samples) */
     case D_ECC8: case D_I2C: case D_DCP: case D_GPMI: case D_POWER: case D_CLKCTRL: case D_PWM:
     case D_DIGCTL: case D_RTC: case D_LRADC: case D_DUART: case D_LCDIF: break;
     default: break;

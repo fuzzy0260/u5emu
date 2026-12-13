@@ -514,5 +514,17 @@ too, and tracing which code writes the displayed seconds.
   handed to the host. Model them in `audio_play` (core/u5dev.c) so the firmware's own volume works; the host keeps one
   master volume only. The firmware logs `Volume=NN MST=(-xx)dbh` on each change, useful to check the dB mapping.
   Volume 8 and below already works through ROM export #28.
-- The alternating 1x / 2x playback time also happened in the old Python build, so it is in the shared peripheral / ROM
-  model, not in the C port or the CPU.
+- (resolved) The alternating 1x / 2x playback time: see the section below.
+
+## Playback time alternating 1x / 2x (fixed)
+- The elapsed-seconds text is drawn from a parameter slot (word 0x34B30, copied to 0x18648 then 0x87C8 by the UI
+  handler of message 0xD02). Its writer is the position routine at 0x12AC0E: `bytes = total - ring_fill`, then it
+  calls 0x22F14, which returns AUDIOOUT_CTRL (0x80048000) bit 6 = WORD_LENGTH, and halves the byte count once more
+  when the bit is set (bytes -> samples), then divides by the sample rate.
+- AUDIOOUT reads returned 0 from the device model and fell into `fallback_read`, whose old polling trick flips a
+  register that is read more than 6 times between 0 and 0xFFFFFFFF. Bit 6 therefore alternated and the displayed
+  time alternated between the true value and twice that value.
+- Fix: `case D_AUDIO` in the register read path returns the stored register (core/u5dev.c). The elapsed word now
+  rises once per second; audio output is bit-identical to the previous build (8 s of the 48 kHz track).
+- Same family as the OCOTP SWCAP bug: any unmodelled register that is polled more than 6 times is flipped. If a
+  register is read and not modelled, give it a model (or log it) instead of relying on the flip.
