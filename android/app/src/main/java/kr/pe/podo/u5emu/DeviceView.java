@@ -121,6 +121,9 @@ final class DeviceView extends View implements MainActivity.Display {
     }
 
     @Override public boolean lit() { return lcd != null && lcd.lit(); }
+    @Override public Rect glass() {
+        return new Rect(Math.round(left + screen.left * zoom), Math.round(top + screen.top * zoom), Math.round(left + screen.right * zoom), Math.round(top + screen.bottom * zoom));
+    }
     @Override public void refresh() { if (lcd != null && lcd.refresh()) invalidate(); }
 
     @Override protected void onDraw(Canvas c) {

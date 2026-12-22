@@ -3,7 +3,7 @@
     <string name="app_name">u5emu</string>
     <string name="need_files">음악 폴더(%1$s)를 기기의 드라이브로 쓰려면 모든 파일 접근 권한이 필요합니다.</string>
     <string name="allow_files">권한 설정 열기</string>
-    <string name="need_firmware">펌웨어 파일이 필요합니다.\nPC에서 tools/make_phone_zip.py로 만든 u5firmware.zip을 폰에 복사한 뒤 선택하세요.</string>
+    <string name="need_firmware">펌웨어 파일이 필요합니다.\nPC에서 tools/make_firmware.py로 만든 u5firmware.zip을 폰에 복사한 뒤 선택하세요.</string>
     <string name="pick_zip">u5firmware.zip 선택</string>
     <string name="importing">펌웨어를 가져오는 중…</string>
     <string name="import_failed">가져오지 못했습니다: %1$s</string>
@@ -18,6 +18,7 @@
     <string name="menu_folder">음악 폴더 바꾸기</string>
     <string name="menu_firmware">펌웨어 다시 가져오기</string>
     <string name="menu_volume">켤 때 볼륨 30으로 시작</string>
+    <string name="menu_pip">나갈 때 작은 화면(PIP)으로 보기</string>
     <string name="volume_on">다음에 켤 때부터 볼륨 30으로 시작합니다.</string>
     <string name="volume_off">다음에 켤 때부터 마지막 볼륨으로 시작합니다. 15보다 컸다면 15가 됩니다.</string>
     <string name="menu_quit">저장하고 종료</string>

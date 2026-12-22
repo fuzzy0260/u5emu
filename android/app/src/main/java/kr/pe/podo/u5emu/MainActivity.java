@@ -4,12 +4,16 @@ import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.PictureInPictureParams;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Rect;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
@@ -23,6 +27,7 @@ import android.text.TextUtils;
 import android.text.style.ForegroundColorSpan;
 import android.text.style.RelativeSizeSpan;
 import android.util.Log;
+import android.util.Rational;
 import android.util.TypedValue;
 import android.view.Choreographer;
 import android.view.Gravity;
@@ -54,6 +59,8 @@ public final class MainActivity extends Activity implements Choreographer.FrameC
         void refresh();
         /** The player's display shows something (it switches itself off after a while). */
         boolean lit();
+        /** Where the display is inside this view. */
+        Rect glass();
     }
     private static final int KEEP_ON = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
     private boolean keeping;
@@ -62,6 +69,8 @@ public final class MainActivity extends Activity implements Choreographer.FrameC
     private boolean shown, askedMic, askedNotify, importing;
     private int tick;
     private long litAt;
+    private boolean on, away, pipSet;               // the player is on; one of our own dialogs is in front; leaving opens the small window
+    private final Rect pipFrom = new Rect();
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -85,6 +94,39 @@ public final class MainActivity extends Activity implements Choreographer.FrameC
         Choreographer.getInstance().removeFrameCallback(this);
     }
 
+    // ---- the small window over other apps. The phone draws its own media keys on it, from the service's media session.
+    private boolean wantPip() { return shown && on && !away && !importing && lcd != null && Setup.pip(this) && getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE); }
+    private void updatePip() {
+        if (Build.VERSION.SDK_INT < 31 || isInPictureInPictureMode()) return;
+        boolean want = wantPip();
+        Rect r = want ? glass() : new Rect(pipFrom);
+        if (want == pipSet && r.equals(pipFrom)) return;
+        pipSet = want;
+        pipFrom.set(r);
+        setPictureInPictureParams(new PictureInPictureParams.Builder().setAspectRatio(new Rational(Dots.W, Dots.H)).setSourceRectHint(r).setAutoEnterEnabled(want).setSeamlessResizeEnabled(false).build());
+    }
+    private Rect glass() {
+        Rect r = lcd.glass();
+        int[] at = new int[2];
+        ((View) lcd).getLocationInWindow(at);
+        r.offset(at[0], at[1]);
+        return r;
+    }
+    @Override protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        if (Build.VERSION.SDK_INT >= 31 || !wantPip()) return;             // newer phones do it by themselves
+        try { enterPictureInPictureMode(new PictureInPictureParams.Builder().setAspectRatio(new Rational(Dots.W, Dots.H)).setSourceRectHint(glass()).build()); }
+        catch (IllegalStateException e) { Log.w("u5emu", "small window: " + e); }
+    }
+    @Override public void onPictureInPictureModeChanged(boolean in, Configuration c) {
+        super.onPictureInPictureModeChanged(in, c);
+        if (shown && !importing && Setup.ready(this)) showPlayer();
+    }
+    /** Our own file dialogs and permission questions are not "leaving". */
+    private void stay() { away = true; updatePip(); }
+    @Override public void startActivityForResult(Intent i, int req, Bundle b) { stay(); super.startActivityForResult(i, req, b); }
+    @Override protected void onResume() { super.onResume(); away = false; }
+
     private void build() {
         Choreographer.getInstance().removeFrameCallback(this);
         lcd = null; song = info = null;
@@ -96,6 +138,7 @@ public final class MainActivity extends Activity implements Choreographer.FrameC
         Native.setVisible(true);
         PlayerService.start(this);
         if (Build.VERSION.SDK_INT >= 33 && !askedNotify && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            stay();
             askedNotify = true;                                  // the player works without it, only the notification is missing
             requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, NOTIFY);
         }
@@ -176,6 +219,12 @@ public final class MainActivity extends Activity implements Choreographer.FrameC
     private void showPlayer() {
         boolean land = Setup.landscape(this);
         lcd = null; song = info = null;
+        if (isInPictureInPictureMode()) {
+            Lcd view = new Lcd(this, true);
+            setContentView(view);
+            lcd = view;
+            return;
+        }
         setOrientation(land);
         if (land) try { deviceScreen(); } catch (IOException | JSONException e) { Log.e("u5emu", "device screen", e); land = false; setOrientation(false); }
         if (!land) playerScreen();
@@ -234,7 +283,7 @@ public final class MainActivity extends Activity implements Choreographer.FrameC
         end.gravity = Gravity.END;
         l.addView(tools(), end);
         l.addView(new View(this), new LinearLayout.LayoutParams(1, 0, 1));
-        Lcd view = new Lcd(this);
+        Lcd view = new Lcd(this, false);
         lcd = view;
         l.addView(view, new LinearLayout.LayoutParams(-1, -2));
         song = label(l, "", 0xFFE0E0E0, 15);
@@ -287,7 +336,8 @@ public final class MainActivity extends Activity implements Choreographer.FrameC
         m.getMenu().add(0, 2, 1, R.string.menu_folder);
         m.getMenu().add(0, 3, 2, R.string.menu_firmware);
         m.getMenu().add(0, 5, 3, R.string.menu_volume).setCheckable(true).setChecked(Setup.fullVolume(this));
-        m.getMenu().add(0, 4, 4, R.string.menu_quit);
+        m.getMenu().add(0, 6, 4, R.string.menu_pip).setCheckable(true).setChecked(Setup.pip(this));
+        m.getMenu().add(0, 4, 5, R.string.menu_quit);
         m.setOnMenuItemClickListener(i -> {
             switch (i.getItemId()) {
                 case 1: Native.powerCycle(); break;
@@ -301,6 +351,7 @@ public final class MainActivity extends Activity implements Choreographer.FrameC
                     Native.startVolume(Setup.startVolume(this));
                     Toast.makeText(this, Setup.fullVolume(this) ? R.string.volume_on : R.string.volume_off, Toast.LENGTH_LONG).show();
                     break;
+                case 6: Setup.setPip(this, !Setup.pip(this)); updatePip(); break;
                 case 4: PlayerService.halt(this); finishAndRemoveTask(); break;
             }
             return true;
@@ -315,9 +366,12 @@ public final class MainActivity extends Activity implements Choreographer.FrameC
         if (tick++ % 12 != 0) return;
         // the phone's screen stays on as long as the player's does; short dark moments between two pictures do not count
         if (lcd.lit()) litAt = SystemClock.uptimeMillis();
-        boolean keep = SystemClock.uptimeMillis() - litAt < 2000 && litAt != 0;
+        boolean keep = SystemClock.uptimeMillis() - litAt < 2000 && litAt != 0 && !isInPictureInPictureMode();
         if (keep != keeping) { keeping = keep; if (keep) getWindow().addFlags(KEEP_ON); else getWindow().clearFlags(KEEP_ON); }
         Native.Status s = new Native.Status();
+        on = s.power == Native.ON || s.power == Native.BOOTING;
+        updatePip();
+        if (song == null) return;
         String a = "", b;
         if (s.loaded && s.power == Native.ON) a = (s.artist.isEmpty() ? s.title : s.artist + " - " + s.title) + "\n" + clock(s.elapsed) + " / " + clock(s.total) + "   " + s.index + "/" + s.count;
         if (s.power == Native.OFF) b = getString(R.string.is_off);
@@ -333,26 +387,39 @@ public final class MainActivity extends Activity implements Choreographer.FrameC
         if (!b.contentEquals(info.getText())) info.setText(b);
         if (s.recording && !askedMic && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             askedMic = true;
+            stay();
             requestPermissions(new String[] {Manifest.permission.RECORD_AUDIO}, MIC);
         }
     }
     @Override public void onRequestPermissionsResult(int req, String[] p, int[] r) { if (req == MIC && r.length > 0) Native.allowMic(r[0] == PackageManager.PERMISSION_GRANTED); }
     private static String clock(int ms) { return String.format(Locale.ROOT, "%d:%02d", ms / 60000, ms / 1000 % 60); }
 
-    /** The display alone, as large as fits in whole pixels per dot. */
+    /** The display alone: as large as fits in whole pixels per dot, or filling the small window. */
     private static final class Lcd extends View implements Display {
         private Dots dots;
+        private final boolean fill;
+        private final Rect at = new Rect();
+        private final Paint paint = new Paint();
 
-        Lcd(Context c) { super(c); setBackgroundColor(Color.BLACK); }
+        Lcd(Context c, boolean fill) { super(c); this.fill = fill; setBackgroundColor(Color.BLACK); }
+        @Override public Rect glass() { return new Rect(at); }
         @Override public boolean lit() { return dots != null && dots.lit(); }
         @Override public void refresh() { if (dots != null && dots.refresh()) invalidate(); }
-        @Override protected void onMeasure(int w, int h) { int x = MeasureSpec.getSize(w); setMeasuredDimension(x, Math.max(1, x / Dots.W) * Dots.H + Math.round(12 * getResources().getDisplayMetrics().density)); }
+        @Override protected void onMeasure(int w, int h) {
+            if (fill) { super.onMeasure(w, h); return; }
+            int x = MeasureSpec.getSize(w); setMeasuredDimension(x, Math.max(1, x / Dots.W) * Dots.H + Math.round(12 * getResources().getDisplayMetrics().density));
+        }
         @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
-            int k = Math.max(1, w / Dots.W);
-            if (dots == null || dots.dot != k) dots = new Dots(k, Color.WHITE);
+            float room = fill ? Math.min((float) w / Dots.W, (float) h / Dots.H) : w / Dots.W;
+            int k = Math.max(1, (int) room);
+            boolean whole = !fill || k >= room * 0.92f;             // otherwise the picture is stretched, and even gaps are not possible
+            dots = whole ? new Dots(k, Color.WHITE) : new Dots(k + 1, Color.WHITE, false);
+            int pw = whole ? k * Dots.W : Math.round(room * Dots.W), ph = whole ? k * Dots.H : Math.round(room * Dots.H);
+            at.set((w - pw) / 2, (h - ph) / 2, (w - pw) / 2 + pw, (h - ph) / 2 + ph);
+            paint.setFilterBitmap(!whole);
         }
         @Override protected void onDraw(Canvas c) {
-            if (dots != null) c.drawBitmap(dots.bitmap, (getWidth() - dots.bitmap.getWidth()) / 2, (getHeight() - dots.bitmap.getHeight()) / 2, null);
+            if (dots != null) c.drawBitmap(dots.bitmap, null, at, paint);
         }
     }
 }

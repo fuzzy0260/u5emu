@@ -642,6 +642,12 @@ A host folder shown as the FAT32 data drive, instead of u5data.vhd. Portable C (
   place, second start. Playing takes about 40 % of one core, switched off about 0. Not checked: sound by ear, other DPI, two screens, microphone.
 - `VERSION` holds the version of both programs; `build_all.bat` builds both into dist/. The APK keeps the PC's debug key, so it installs over the old one.
 
+## Small windows (2026-12-23)
+Windows mini mode: 128 x 64 plus a 4 pixel edge, one physical pixel per dot at any dpi, own place in u5emu.ini (mini, mini_x, mini_y). Checked: size,
+at most 16 levels (nothing blurred), keys, sticking, both places kept over a restart. Android: picture-in-picture entered automatically
+(setAutoEnterEnabled from 31, onUserLeaveHint on 30), not for our own file dialogs and permission questions; the keys on it come from the media
+session. The Android part has only been built, not yet run on a phone.
+
 ## Everything from the ROM file alone (2026-12-23)
 `tools/make_firmware.py YP-U5.ROM` makes the six files of u5firmware.zip in 2 s: `play` decrypted, the ROM itself as each system drive, two blank
 FAT hidden drives. No Live Update run and no VHD needed. Checked from a fresh clone: both builds, first start, setup, play, off and on; sounds

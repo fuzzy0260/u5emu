@@ -38,6 +38,10 @@ final class Setup {
     static void setFullVolume(Context c, boolean v) { prefs(c).edit().putBoolean("full_volume", v).apply(); }
     static int startVolume(Context c) { return fullVolume(c) ? 30 : 0; }
 
+    /** Leaving the app leaves the player's display behind in a small window. */
+    static boolean pip(Context c) { return prefs(c).getBoolean("pip", true); }
+    static void setPip(Context c, boolean v) { prefs(c).edit().putBoolean("pip", v).apply(); }
+
     static boolean hasFirmware(Context c) {
         for (String n : FILES) if (!new File(firmware(c), n).isFile()) return false;
         return true;
