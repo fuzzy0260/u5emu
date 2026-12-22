@@ -152,7 +152,7 @@ public final class MainActivity extends Activity implements Choreographer.FrameC
         l.addView(g, p);
         key(g, "…", Native.MORE, 0, 0); key(g, "▲", Native.UP, 0, 1); key(g, "↩", Native.BACK, 0, 2);
         key(g, "◀", Native.LEFT, 1, 0); key(g, "OK", Native.OK, 1, 1); key(g, "▶", Native.RIGHT, 1, 2);
-        key(g, "⏻", Native.POWER, 2, 0); key(g, "▼", Native.DOWN, 2, 1);
+        key(g, getString(R.string.power), Native.POWER, 2, 0); key(g, "▼", Native.DOWN, 2, 1);
         TextView menu = cell(g, "☰", 2, 2);
         menu.setContentDescription(getString(R.string.menu));
         menu.setOnClickListener(this::menu);
@@ -164,7 +164,7 @@ public final class MainActivity extends Activity implements Choreographer.FrameC
         s.addState(new int[] {android.R.attr.state_pressed}, round(0xFF6A7078));
         s.addState(new int[] {}, round(0xFF34373B));
         v.setBackground(s);
-        GridLayout.LayoutParams p = new GridLayout.LayoutParams(GridLayout.spec(row), GridLayout.spec(col));
+        GridLayout.LayoutParams p = new GridLayout.LayoutParams(GridLayout.spec(row, GridLayout.CENTER), GridLayout.spec(col, GridLayout.CENTER));
         p.width = dp(92); p.height = dp(72); p.setMargins(dp(5), dp(5), dp(5), dp(5));
         g.addView(v, p);
         return v;

@@ -24,7 +24,7 @@ static struct {
     char *fw, *state, *music; int32_t tz; event ev[64]; int nev;
     uint8_t pix[128 * 64]; uint32_t serial; int st, rec, speed; char note[96]; int loaded; u5track track;
     u5s *s;                                             /* emulator thread only */
-    int16_t ring[RING * 2]; atomic_uint wr, rd; atomic_int playing, broken; uint32_t rate; AAudioStream *out; unsigned prefill;
+    int16_t ring[RING * 2]; atomic_uint wr, rd; atomic_int playing, broken, dry; uint32_t rate; AAudioStream *out; unsigned prefill;
     int16_t mic[MICRING]; atomic_uint mw, mr; atomic_int mic_ok; AAudioStream *in; uint32_t in_rate; double in_retry;
 } G = { .mu = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER };
 
@@ -37,7 +37,7 @@ static aaudio_data_callback_result_t play(AAudioStream *st, void *ud, void *buf,
     (void)st; (void)ud;
     if (!atomic_load(&G.playing) && have >= G.prefill) atomic_store(&G.playing, 1);
     if (atomic_load(&G.playing)) for (; i < n && (unsigned)i < have; i++) { o[2 * i] = G.ring[((r + i) & (RING - 1)) * 2]; o[2 * i + 1] = G.ring[((r + i) & (RING - 1)) * 2 + 1]; }
-    if (i < n) { atomic_store(&G.playing, 0); memset(o + 2 * i, 0, (size_t)(n - i) * 4); }        /* ran dry: refill before going on */
+    if (i < n) { if (atomic_exchange(&G.playing, 0)) atomic_fetch_add(&G.dry, 1); memset(o + 2 * i, 0, (size_t)(n - i) * 4); }        /* ran dry: refill before going on */
     atomic_store(&G.rd, r + (unsigned)i);
     return AAUDIO_CALLBACK_RESULT_CONTINUE;
 }
@@ -110,7 +110,7 @@ static void nap(double s)                               /* until an event or for
 }
 static void *run(void *arg)
 {
-    u5sconf c; double w0, saved, next = 0, quiet, mark, t; uint64_t v0, vm, v; int i, n, vis, st, busy; event ev[64]; (void)arg;
+    u5sconf c; double w0, saved, next = 0, quiet, mark, t, rep = now(), work = 0; unsigned low = RING; int late = 0; uint64_t v0, vm, v; int i, n, vis, st, busy; event ev[64]; (void)arg;
     setpriority(PRIO_PROCESS, (id_t)gettid(), -16);
     memset(&c, 0, sizeof c); c.firmware_dir = G.fw; c.state_file = G.state; c.music_dir = G.music; c.seconds_east = G.tz; c.log = s_log; c.audio = s_audio; c.audio_in = s_mic;
     G.s = u5s_open(&c);
@@ -138,10 +138,15 @@ static void *run(void *arg)
             double fill = G.out && atomic_load(&G.playing) ? (double)(atomic_load(&G.wr) - atomic_load(&G.rd)) / (G.prefill + 1.0) : 1.0, adj = (1.0 - fill) * 0.01;
             double due; if (adj > 0.005) adj = 0.005; if (adj < -0.005) adj = -0.005;
             due = (t - w0) * (1 + adj) * TPS - (double)(v - v0);
-            if (due > (st == U5S_BOOTING ? TPS / 20 : TPS / 4)) { w0 = t; v0 = v; due = TPS / 100; }          /* too late: do not catch up */
+            if (due > (st == U5S_BOOTING ? TPS / 20 : TPS / 4)) { w0 = t; v0 = v; due = TPS / 100; late++; }          /* too late: do not catch up */
             if (t - w0 > 1) { w0 = t - due / TPS; v0 = v; }               /* rebase, so that adj acts on the last second only */
             if (due < TPS / 200) { pthread_mutex_lock(&G.mu); if (!G.nev && !G.quit) nap(0.005); pthread_mutex_unlock(&G.mu); continue; }
-            u5s_run(G.s, (uint64_t)(due > TPS / 50 ? TPS / 50 : due));
+            { double a = now(); u5s_run(G.s, (uint64_t)(due > TPS / 50 ? TPS / 50 : due)); work += now() - a; }
+            if (atomic_load(&G.playing)) { unsigned f = atomic_load(&G.wr) - atomic_load(&G.rd); if (f < low) low = f; }
+            if (now() - rep >= 10) {
+                LOG("[pace] speed %d%%, busy %.0f%%, sound buffer low %.0f ms, ran dry %d, late %d", G.speed, work / (now() - rep) * 100, low == RING ? -1.0 : low * 1000.0 / (G.rate ? G.rate : 44100), atomic_exchange(&G.dry, 0), late);
+                rep = now(); work = 0; low = RING; late = 0;
+            }
         }
         if (G.in && !u5s_recording(G.s)) close_in();
         t = now(); if (t - mark >= 1) { G.speed = (int)((double)(u5s_time(G.s) - vm) / TPS / (t - mark) * 100 + 0.5); mark = t; vm = u5s_time(G.s); }

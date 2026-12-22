@@ -572,7 +572,7 @@ with correlation 1.0. The file streaming path (0x12899E) does honour the header.
 mistake it for a button fault.
 
 ## Still to do
-Android app: first run on a phone (see below). Optional: a desktop notice on track change (the data is there, `Device.track`).
+Android app: sound by ear, microphone, 248 songs, CPU use (see below). Optional: a desktop notice on track change (the data is there, `Device.track`).
 
 ## DAC volume (2026-12-22, C core)
 - The firmware sets two registers: DACVOLUME 0x80048030 (0xFF = 0 dB, 0.5 dB steps, mute bits 8 right / 24 left) and HPVOL 0x80048050
@@ -614,7 +614,11 @@ A host folder shown as the FAT32 data drive, instead of u5data.vhd. Portable C (
 - `tools/make_phone_zip.py` packs the firmware with the profile's drive changes applied.
 - Speed on the PC while playing: 3 to 4 x real time on one core (idle 45 x). Building the list of 248 songs: 36 s of device time, about 1 x.
 - Tested on the PC through the same session code (setup, play, resume, power, recording, new songs, damaged state, the real zip).
-  **Not yet run on a phone**: the JNI layer, AAudio, permissions, notification and media buttons are only compiled.
+- First run on a phone (Galaxy S23 Ultra, Android 16, 8 songs): setup, boot, list, playback at 99-100 %, media keys with the screen off,
+  sleep and wake, resume after a force-stop (same millisecond) all work. Playing takes about 70 % of one core; the sound buffer ran dry
+  once in the session, at a track change right after waking. Not checked: sound by ear, microphone, 248 songs, battery use.
+- `[pace]` in logcat (tag u5emu) every 10 s: speed, share of a core, lowest sound buffer, times it ran dry, late wake-ups.
+- `adb push` from Windows cuts Korean file names when the target is a folder; push the folder that holds the files instead.
 - sdkmanager's .bat splits `ndk;28...` at the semicolon and still exits 0; `android.exe sdk install ndk/28.2.13676358` works.
 
 ## New-profile check (2026-12-22)
