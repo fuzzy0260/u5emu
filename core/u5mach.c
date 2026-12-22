@@ -528,6 +528,7 @@ void u5m_set_rtc(u5m *m, uint32_t s) { m->rtc_secbase = s; }
 uint32_t u5m_get_rtc(const u5m *m) { return m->rtc_secbase + (uint32_t)(m->t / U5_TICKS_PER_SEC); }
 /* HW_RTC_PERSISTENT0..5: battery-backed, they survive a power-off */
 void u5m_set_persistent(u5m *m, int n, uint32_t v) { if (n >= 0 && n < 6) R(m, D_RTC, 0x60 + 0x10 * n) = v; }
+uint32_t u5m_audio_reg(u5m *m, uint32_t off) { return off < 0x1000 ? m->r[D_AUDIO][off >> 2] : 0; }
 uint32_t u5m_get_persistent(const u5m *m, int n) { return n >= 0 && n < 6 ? R(m, D_RTC, 0x60 + 0x10 * n) : 0; }
 void u5m_set_verbose(u5m *m, int on) { m->verbose = on; }
 u5cpu *u5m_cpu(u5m *m) { return m->cpu; }

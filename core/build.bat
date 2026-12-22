@@ -5,5 +5,5 @@ set VCVARS=C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Bu
 call "%VCVARS%" x64 >nul 2>nul || exit /b 1
 cd /d "%~dp0"
 if not exist build mkdir build
-cl /nologo /O2 /W3 /LD /Fobuild\ /Fe:build\u5core.dll u5cpu.c u5mach.c u5dev.c || exit /b 1
+cl /nologo /O2 /W3 /LD /Fobuild\ /Fe:build\u5core.dll u5cpu.c u5mach.c u5dev.c u5track.c || exit /b 1
 echo build ok

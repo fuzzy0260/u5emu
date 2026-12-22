@@ -250,7 +250,7 @@ class App:
         tk.Label(bar, text='Volume', bg='#202020', fg='#bbb').pack(side='left')
         self.vol = tk.Scale(bar, from_=0, to=100, orient='horizontal', length=140, bg='#202020', fg='#bbb',
                             highlightthickness=0, command=lambda v: setattr(audio, 'gain', int(v) / 100))
-        self.vol.set(50); self.vol.pack(side='left', padx=6)
+        self.vol.set(100); self.vol.pack(side='left', padx=6)
         tk.Button(bar, text='Save (F5)', command=emu.request_save).pack(side='right')
         self.status = tk.Label(root, text='', bg='#202020', fg='#9a9', anchor='w', font=('Consolas', 9))
         self.status.pack(fill='x', padx=10, pady=(0, 8))

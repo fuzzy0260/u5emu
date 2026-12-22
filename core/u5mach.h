@@ -40,6 +40,7 @@ U5API uint32_t u5m_get_rtc(const u5m *m);
  * U5_HALT_OFF and set them (with the clock) on the next machine before u5m_boot. */
 U5API void  u5m_set_persistent(u5m *m, int n, uint32_t v);
 U5API uint32_t u5m_get_persistent(const u5m *m, int n);
+U5API uint32_t u5m_audio_reg(u5m *m, uint32_t off);                /* AUDIOOUT register, for tests and tools */
 #define U5_HALT_RESET "RESET"                          /* ... after it reset the chip: boot again with the same registers */
 #define U5_HALT_OFF "POWER OFF"                        /* u5m_halt() text after the firmware switched itself off */
 U5API void  u5m_set_verbose(u5m *m, int on);          /* drive-layer notes and unmodelled-register reports */

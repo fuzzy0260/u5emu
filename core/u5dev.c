@@ -1,4 +1,5 @@
 /* u5dev - peripheral models (ported from tools/u5machine.py). */
+#include <math.h>
 #include "u5int.h"
 
 const uint32_t u5d_base[NDEV] = {
@@ -215,6 +216,31 @@ static double srr_rate(uint32_t v)
     return 6000000.0 * mult / (8.0 * (hold + 1) * (si + fr / 8196.0));
 }
 static double audio_rate(const u5m *m) { return srr_rate(R(m, D_AUDIO, 0x20)); }
+/* The analog volume the firmware set: DACVOLUME (0xFF = 0 dB, 0.5 dB steps, a mute bit per channel) and the headphone
+   amplifier HPVOL (0x0C = 0 dB, 0.5 dB steps, 0 = +6 dB, one mute bit). Silent when either block is off or grounded. */
+static double dac_gain(const u5m *m, int left)
+{
+    uint32_t dv = R(m, D_AUDIO, 0x30) >> (left ? 16 : 0), hp = R(m, D_AUDIO, 0x50), pd = R(m, D_AUDIO, 0x70);
+    int half_db;
+    if ((dv & 0x100) || (hp & (1u << 24)) || (pd & 0x1001) || (R(m, D_AUDIO, 0x90) & 0x20)) return 0.0;
+    half_db = (int)(dv & 0xFF) - 0xFF + 0x0C - (int)((hp >> (left ? 8 : 0)) & 0x7F);
+    return pow(10.0, half_db / 40.0);
+}
+static void dac_volume(u5m *m, int16_t *pcm, uint32_t frames)
+{
+    double to[2], g; uint32_t i, c, ramp = frames < 128 ? frames : 128; long v;
+    to[0] = dac_gain(m, 1); to[1] = dac_gain(m, 0);
+    if (!m->dac_gain_set) { m->dac_gain[0] = to[0]; m->dac_gain[1] = to[1]; m->dac_gain_set = 1; }
+    for (c = 0; c < 2; c++) {
+        double from = m->dac_gain[c];
+        for (i = 0; i < frames; i++) {                       /* short ramp: a volume step must not click */
+            g = i < ramp ? from + (to[c] - from) * (i + 1) / ramp : to[c];
+            v = (long)floor(pcm[i * 2 + c] * g + 0.5);
+            pcm[i * 2 + c] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+        }
+        if (frames) m->dac_gain[c] = to[c];
+    }
+}
 static uint64_t audio_play(u5m *m, const uint8_t *data, uint32_t len)
 {
     uint32_t frames, i; int16_t *pcm; double rate;
@@ -223,6 +249,7 @@ static uint64_t audio_play(u5m *m, const uint8_t *data, uint32_t len)
     if (!pcm) return 1;
     if (R(m, D_AUDIO, 0) & 0x40) memcpy(pcm, data, (size_t)frames * 4);        /* 16-bit L/R halfwords */
     else for (i = 0; i < frames * 2; i++) memcpy(&pcm[i], data + i * 4 + 2, 2);  /* 32-bit words, sample in [31:16] */
+    dac_volume(m, pcm, frames);
     rate = audio_rate(m);
     if (m->h.audio && frames) m->h.audio(m->h.ud, pcm, frames, (uint32_t)(rate + 0.5));
     free(pcm);

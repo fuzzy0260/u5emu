@@ -79,6 +79,7 @@ struct u5m {
     uint64_t tim_due[4]; int tim_has[4]; uint32_t tim_gen[4], tim_step[4], tim_prog[4][4];
     uint32_t apbh_phore[8]; int apbh_busy[8];
     uint32_t apbx_phore[8]; int apbx_dac_busy; uint32_t apbx_dac_gen;
+    double dac_gain[2]; int dac_gain_set;                 /* output gain now in effect (left, right); not in snapshots, re-read after a load */
     uint8_t dcp_keys[4][16]; uint32_t dcp_kidx, dcp_kword;
     uint32_t digctl_us; uint8_t digctl_has[0x1000];
     uint32_t rtc_secbase;

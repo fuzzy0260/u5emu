@@ -39,7 +39,7 @@ class Device(threading.Thread):
         self.cmds = collections.deque(); self.held = []; self.rel = []; self.down_t = {}
         self.stop = False; self.frame = None; self.ratio = 1.0; self.halt = None
         self.saved_at = None; self.booting = True; self.off = False; self.ignore = None; self.cycle = None
-        self.mic = u5gui.Mic()
+        self.mic = u5gui.Mic(); self.track = None; self.next_track = 0.0
         self._power_on(resume=True)
 
     # called from the GUI thread, applied by the device thread between steps
@@ -87,6 +87,15 @@ class Device(threading.Thread):
         for i, v in enumerate(regs[:6]): self.m.lib.u5m_set_persistent(self.m.m, i, v)
         self.m.lib.u5m_set_rtc(self.m.m, rtc & 0xFFFFFFFF)
 
+    def _track(self):
+        """What is playing, as a plain dict for the GUI thread (None = nothing loaded)."""
+        t = self.m.track()
+        if not t or t.state == 0: return None
+        title, artist = t.text('title'), t.text('artist')
+        name = (f'{artist} - {title}' if artist else title) if title else os.path.splitext(t.text('file'))[0]
+        return dict(state=t.STATES.get(t.state, 'busy'), name=name, title=title, artist=artist, album=t.text('album'), file=t.text('file'),
+                    elapsed=t.elapsed_ms / 1000, total=t.total_ms / 1000, index=t.index, count=t.count)
+
     def _saved_screen(self):
         try:
             with open(self._path(self.POWER)) as f: b = bytes.fromhex(json.load(f)['screen'])
@@ -106,7 +115,7 @@ class Device(threading.Thread):
         self.off = True; self.cycle = None; self.booting = False; self.held = []; self.rel = []
         self._save()
         if os.path.exists(self._path(self.RESUME)): os.remove(self._path(self.RESUME))
-        self.audio.flush(); self.mic.close(); self.panel.frames.clear(); self.panel.runs.clear(); self.frame = BLANK
+        self.track = None; self.audio.flush(); self.mic.close(); self.panel.frames.clear(); self.panel.runs.clear(); self.frame = BLANK
         # a session that was saved while switching itself off: the user has just started the program, so switch on
         if cycle or (self.resumed and not self.pressed and self.m.t - self.virt0 < 5 * u5c.TPS): self._power_on()
 
@@ -148,6 +157,7 @@ class Device(threading.Thread):
             if now >= self.next_save: self._save(); self.next_save = now + AUTOSAVE_S
             if m.t > 8 * TPS: self.booting = False
             self.mic.idle()
+            if now >= self.next_track: self.track = self._track(); self.next_track = now + 0.2
             if m.pcm: self.audio.feed(bytes(m.pcm), m.rate); del m.pcm[:]
             p = self.panel; p.flush()
             if p.frames: self.frame = p.frames[-1]
@@ -195,7 +205,7 @@ class App:
     SCALE = 4
     def __init__(self, root, dev, audio):
         self.root, self.dev, self.audio = root, dev, audio
-        root.title('YP-U5'); root.configure(bg='#202020'); root.resizable(False, False)
+        self.head = 'YP-U5'; root.title(self.head); root.configure(bg='#202020'); root.resizable(False, False)
         menu = tk.Menu(root); fm = tk.Menu(menu, tearoff=0)
         fm.add_command(label='Power cycle (off, then on)', command=dev.restart)
         fm.add_command(label='Factory reset...', command=self.factory_reset)
@@ -218,7 +228,8 @@ class App:
         tk.Label(bar, text='Volume', bg='#202020', fg='#bbb').pack(side='left')
         self.vol = tk.Scale(bar, from_=0, to=100, orient='horizontal', length=160, bg='#202020', fg='#bbb',
                             highlightthickness=0, command=lambda v: setattr(audio, 'gain', int(v) / 100))
-        self.vol.set(50); self.vol.pack(side='left', padx=6)
+        self.vol.set(100); self.vol.pack(side='left', padx=6)
+        self.song = tk.Label(root, text='', bg='#202020', fg='#ddd', anchor='w'); self.song.pack(fill='x', padx=10)
         self.status = tk.Label(root, text='', bg='#202020', fg='#9a9', anchor='w', font=('Consolas', 9))
         self.status.pack(fill='x', padx=10, pady=(0, 8))
         for k in u5gui.KEYS:
@@ -249,6 +260,13 @@ class App:
             s = f'speed {d.ratio * 100:3.0f}%   audio {self.audio.rate or "-"} Hz   profile saved {saved}'
         if self.audio.error: s += '   ' + self.audio.error
         self.status.config(text=s)
+        t = d.track; head = 'YP-U5'; song = ''
+        if t:
+            clock = lambda v: f'{int(v) // 60}:{int(v) % 60:02d}'
+            head = f"{'▶' if t['state'] == 'playing' else 'Ⅱ'} {t['name']} - YP-U5"; name = t['name'] if len(t['name']) <= 34 else t['name'][:33] + '…'
+            song = f"{name}   {clock(t['elapsed'])} / {clock(t['total'])}  (-{clock(max(0, t['total'] - t['elapsed']))})"
+        if head != self.head: self.head = head; self.root.title(head)
+        if self.song.cget('text') != song: self.song.config(text=song)
         self.root.after(33, self.tick)
 
     def close(self):

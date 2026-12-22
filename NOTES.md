@@ -509,11 +509,7 @@ address (read 250/s, value irrelevant), CPU/TLB caches. Not yet tried: whether t
 too, and tracing which code writes the displayed seconds.
 
 ## TODO (deferred by the user)
-- Firmware volume has no effect on loudness above 8 (and volume 0 / mute still plays): the AUDIOOUT DAC volume
-  register (DACVOLUME, 0.5 dB steps, per channel), its mute bits and the DAC power/RUN state are not applied to the PCM
-  handed to the host. Model them in `audio_play` (core/u5dev.c) so the firmware's own volume works; the host keeps one
-  master volume only. The firmware logs `Volume=NN MST=(-xx)dbh` on each change, useful to check the dB mapping.
-  Volume 8 and below already works through ROM export #28.
+- (resolved) Firmware volume / mute: see "DAC volume" below.
 - (resolved) The alternating 1x / 2x playback time: see the section below.
 
 ## Playback time alternating 1x / 2x (fixed)
@@ -576,4 +572,27 @@ with correlation 1.0. The file streaming path (0x12899E) does honour the header.
 mistake it for a button fault.
 
 ## Still to do
-DAC volume / mute / DAC-off (see TODO above), track-info module for media control, Android host port (later).
+Android host port (later). Optional: a desktop notice on track change (the data is there, `Device.track`).
+
+## DAC volume (2026-12-22, C core)
+- The firmware sets two registers: DACVOLUME 0x80048030 (0xFF = 0 dB, 0.5 dB steps, mute bits 8 right / 24 left) and HPVOL 0x80048050
+  (7 bits per channel, 0x0C = 0 dB, 0 = +6 dB, 0.5 dB steps, mute bit 24). `dac_gain` (u5dev.c) adds them; also silent when PWRDN
+  has the DAC (bit 12) or headphone (bit 0) off or ANACTRL bit 5 grounds the output. 128-frame ramp on a change.
+- Measured: volume 30 = 0 dB, then 2 dB per step (15 = -30 dB, 9 = -42 dB); 8..1 add the software gain of ROM #28; 0 sets both mute bits =
+  digital silence. The "dbh" in the firmware log is half decibels. The default volume 15 is therefore quiet on a PC: turn the player up.
+- `u5m_audio_reg` reads an AUDIOOUT register (tests). PC sliders now start at 100 %.
+
+## Track information (core/u5track.c, 2026-12-22)
+`u5m_track(m, &t)`: state, elapsed ms, total, list position and length, rate, bit rate, file name, ID3 title / artist / album. Portable C,
+only reads memory and drive 0, so the Android host can use it as is. Addresses are for firmware 1.57 KR:
+- [0x147AC] = player context on the heap (it moves: 0x34000 without, 0x3C000 with the AUI set); play structure = context + 0xB10:
+  +04 state (0 stopped, 3 playing, 4 paused, 5 seeking), +10 file size, +18 file position, +20 elapsed s, +24 elapsed ms, +28 total s,
+  +80 rate, +84 channels, +88 kbit/s, +A4 sector of the directory entry (from the partition start).
+- 0x133B8 = position (from 0), 0x133C0 = list length; both stay right in menus (several other copies do not).
+- The file is found by directory sector + size; the name comes from the long-name entries, tags from ID3v2.2-2.4, then ID3v1. Tags marked
+  Latin-1 with high bytes are really CP949 in Korean files: `local_text` flags them and the host converts.
+- Checked on 17 tracks against ffmpeg (length, rate, tags; two CP949 files where ffmpeg shows mojibake are right here).
+
+## New-profile check (2026-12-22)
+Empty profile -> first boot (about 20 s of device time, builds the music list) -> first setup with a non-default character -> power off ->
+on: no first setup, the character is kept. The power button is ignored while the POPCON start animation runs.

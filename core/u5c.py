@@ -31,6 +31,20 @@ class Host(C.Structure):
     _fields_ = [('ud', C.c_void_p), ('log', LOG), ('drive_read', DRD), ('drive_write', DWR), ('lcd', LCD), ('audio', AUD), ('audio_in', AIN)]
 
 
+class Track(C.Structure):
+    """u5track (core/u5track.h)"""
+    _fields_ = [(n, C.c_uint32) for n in ('state', 'elapsed_ms', 'total_ms', 'index', 'count', 'rate', 'channels', 'kbps', 'size', 'dirent_sector', 'local_text')] + \
+               [('file', C.c_char * 784), ('title', C.c_char * 512), ('artist', C.c_char * 512), ('album', C.c_char * 512)]
+    STATES = {0: 'stopped', 3: 'playing', 4: 'paused', 5: 'seeking'}
+
+    def text(self, name):
+        """file / title / artist / album as str. Tags in a local code page are taken as Korean (CP949)."""
+        b = getattr(self, name); local = self.local_text & {'title': 1, 'artist': 2, 'album': 4}.get(name, 0)
+        if not local: return b.decode('utf-8', 'replace')
+        try: return b.decode('cp949')
+        except UnicodeDecodeError: return b.decode('latin-1')
+
+
 class Backing:
     """Sector store over a file (or blank); writes are kept in memory."""
     def __init__(self, sector, path=None, size=None, offset=0):
@@ -61,6 +75,8 @@ class Machine:
         L.u5m_get_rtc.restype = C.c_uint32; L.u5m_get_rtc.argtypes = [C.c_void_p]
         L.u5m_set_persistent.argtypes = [C.c_void_p, C.c_int, C.c_uint32]
         L.u5m_get_persistent.restype = C.c_uint32; L.u5m_get_persistent.argtypes = [C.c_void_p, C.c_int]
+        L.u5m_track.argtypes = [C.c_void_p, C.POINTER(Track)]
+        L.u5m_audio_reg.restype = C.c_uint32; L.u5m_audio_reg.argtypes = [C.c_void_p, C.c_uint32]
         L.u5m_press.argtypes = [C.c_void_p, C.c_int, C.c_uint64, C.c_uint64]
         L.u5m_button.argtypes = [C.c_void_p, C.c_int]
         L.u5m_peek.argtypes = [C.c_void_p, C.c_uint32, C.c_void_p, C.c_uint32]
@@ -127,6 +143,11 @@ class Machine:
 
     def press(self, name, hold_ms=150, delay_ms=1):
         self.lib.u5m_press(self.m, BUTTONS[name], self.t + delay_ms * MS, hold_ms * MS)
+
+    def track(self):
+        """What is loaded in the player now (Track, updated in place), or None."""
+        if not hasattr(self, '_track'): self._track = Track()
+        return self._track if self.lib.u5m_track(self.m, C.byref(self._track)) else None
 
     def stats(self):
         s = self.lib.u5m_stat
