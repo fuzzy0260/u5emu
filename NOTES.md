@@ -566,12 +566,14 @@ The YATTA track in the user's queue is a 48 kHz file; with the ROCK effect on on
 
 **Key beeps**: audible, and sample for sample the right AUI files, but **four times too fast**. Not a converter fault: the loader
 0x128BFA reads the WAV header and then overwrites it with constants (channels = 2 at 0x128C24, rate = 44100 at 0x128C28/0x128C34),
-so everything is played as 44.1 kHz stereo; 345 of the 347 AUI files are 22.05 kHz mono. **Open**: either the real player sounds
-like that too, or it converts the files when it installs them (the hidden drive copy here is unconverted) and we miss that
-step. To settle it, compare with the real player. The file streaming path (0x12899E) does honour the header.
+so everything is played as 44.1 kHz stereo; 345 of the 347 AUI files are 22.05 kHz mono. The user remembers the real player's
+beeps as short and high-pitched (2026-12-22, from memory, not compared side by side), which fits, so this is taken as the
+firmware's own behaviour and left alone.
+The power-on/off sounds (DePerc_PowerOn/Off.wav, 44.1 kHz stereo) play at normal speed: captured output matches the files at 1x
+with correlation 1.0. The file streaming path (0x12899E) does honour the header.
 
 **Auto power-off**: the user's profile has it set to 15 s. A test window that sits idle switches itself off after that; do not
 mistake it for a button fault.
 
 ## Still to do
-DAC volume / mute / DAC-off (see TODO above), track-info module for media control, Android host port (later), beep speed (above).
+DAC volume / mute / DAC-off (see TODO above), track-info module for media control, Android host port (later).
