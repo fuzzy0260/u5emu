@@ -26,7 +26,7 @@ struct u5s {
     uint32_t reg[6], rtc; int64_t off_at; int have_power, rescan;
     int held[8], nheld, ignore; uint64_t down_at[16], rel_at[16];                /* rel_at: pending release, machine time */
     uint64_t cycle; char note[96];
-    uint8_t frame[4096]; uint32_t nframe; uint8_t pix[128 * 64]; uint32_t serial;
+    uint8_t frame[4096]; uint32_t nframe; uint8_t pix[128 * 64]; uint32_t serial; int dark, args;    /* display switched off by command; parameters still to come */
     uint32_t w0, w0seen; uint64_t w0at; int w0dirty; uint64_t mic_at; int mic;
     FILE *rf; char rpath[PATHMAX];           /* last music file read */
 };
@@ -184,10 +184,20 @@ static void picture(u5s *s)
     for (k = 0; k < 4096; k++) { c = k >> 7; r = k & 127; n[2 * c * 128 + r] = s->frame[k] & 15; n[(2 * c + 1) * 128 + r] = s->frame[k] >> 4; }
     if (memcmp(n, s->pix, sizeof n)) { memcpy(s->pix, n, sizeof n); s->serial++; }
 }
+static void lcd_command(u5s *s, uint8_t c)
+{
+    if (s->args) { s->args--; return; }                      /* a parameter can look like any command */
+    switch (c) {
+    case 0x15: case 0x75: s->args = 2; break;                /* columns, rows */
+    case 0x81: case 0xA0: case 0xA1: case 0xA2: case 0xA8: case 0xAD: case 0xB0: case 0xB1: case 0xB2: case 0xB3: case 0xB4: case 0xBB: case 0xBC: case 0xBE: case 0xBF: case 0xCF: s->args = 1; break;
+    case 0xB8: s->args = 8; break;                           /* gray scale table */
+    case 0xAE: case 0xAF: if (s->dark != (c == 0xAE)) { s->dark = c == 0xAE; s->serial++; } break;      /* off, on; the picture stays in the display's memory */
+    }
+}
 static void m_lcd(void *ud, int dc, const uint8_t *b, uint32_t n)
 {
     u5s *s = (u5s *)ud;
-    if (!dc) { picture(s); s->nframe = 0; return; }
+    if (!dc) { picture(s); s->nframe = 0; while (n--) lcd_command(s, *b++); return; }
     if (s->nframe + n <= 4096) { memcpy(s->frame + s->nframe, b, n); s->nframe += n; } else s->nframe = 5000;         /* not a whole picture */
 }
 static void m_log(void *ud, uint64_t t, const char *msg) { (void)t; say((u5s *)ud, msg); }
@@ -203,7 +213,7 @@ static int new_machine(u5s *s)
     u5m_set_drive(s->m, 0, 0x0A, 0, 512, u5f_sectors(s->fold));
     for (i = 1; i < 6; i++) u5m_set_drive(s->m, i, s->d[i].tag, s->d[i].type, s->d[i].sector, s->d[i].mb * 1048576u / s->d[i].sector);
     u5m_set_verbose(s->m, 0); u5m_set_start_volume(s->m, s->c.start_volume);
-    s->nframe = 0; s->nheld = 0; memset(s->rel_at, 0, sizeof s->rel_at); s->cycle = 0; s->pressed = 0; s->mic = 0;
+    s->nframe = 0; s->dark = s->args = 0; s->nheld = 0; memset(s->rel_at, 0, sizeof s->rel_at); s->cycle = 0; s->pressed = 0; s->mic = 0;
     s->w0seen = s->w0; s->w0dirty = 0; return 0;
 }
 static void fail(u5s *s, const char *why) { s->st = U5S_FAILED; strncpy(s->note, why ? why : "stopped", sizeof s->note - 1); }
@@ -257,7 +267,7 @@ int u5s_save(u5s *s)
     if (on) keep_power(s);
     commit(s);
     sprintf(tmp, "%s.tmp", s->state); o.f = pl_open(tmp, "wb"); o.sum = 0xCBF29CE484222325ULL; o.bad = 0; if (!o.f) return 1;
-    out(&o, "U5SESS01", 8); out32(&o, (uint32_t)on); for (i = 0; i < 6; i++) out32(&o, s->reg[i]);
+    out(&o, "U5SESS01", 8); out32(&o, (uint32_t)(on ? 1 | s->dark << 1 : 0)); for (i = 0; i < 6; i++) out32(&o, s->reg[i]);
     out32(&o, s->rtc); out(&o, &s->off_at, 8); out(&o, s->pix, sizeof s->pix);
     for (i = 1; i < 6; i++) { for (n = p = 0; p < s->d[i].npg; p++) if (s->d[i].pg[p]) n++; out32(&o, n); for (p = 0; p < s->d[i].npg; p++) if (s->d[i].pg[p]) { out32(&o, p); out(&o, s->d[i].pg[p], PAGE); } }
     b = u5f_save(s->fold, &n); if (b) { out_block(&o, b, n); u5f_buf_free(b); } else o.bad = 1;
@@ -271,11 +281,11 @@ int u5s_save(u5s *s)
 /* 0 = nothing usable, 1 = the player was off, 2 = continued from a snapshot */
 static int load_state(u5s *s)
 {
-    io o; char id[8]; int i, on, bad = 1; uint32_t p, n, k, flen = 0, mlen = 0; uint8_t *f = 0, *m = 0; uint64_t chk = 0, want;
+    io o; char id[8]; int i, on, dark, bad = 1; uint32_t p, n, k, flen = 0, mlen = 0; uint8_t *f = 0, *m = 0; uint64_t chk = 0, want;
     o.f = pl_open(s->state, "rb"); if (!o.f) return 0;
     o.sum = 0xCBF29CE484222325ULL; o.bad = 0;
     if (in(&o, id, 8) || memcmp(id, "U5SESS01", 8)) { fclose(o.f); return 0; }
-    on = (int)in32(&o); for (i = 0; i < 6; i++) s->reg[i] = in32(&o);
+    on = (int)in32(&o); dark = on >> 1 & 1; for (i = 0; i < 6; i++) s->reg[i] = in32(&o);
     s->rtc = in32(&o); in(&o, &s->off_at, 8); in(&o, s->pix, sizeof s->pix);
     for (i = 1; i < 6 && !o.bad; i++) for (n = in32(&o), k = 0; k < n && !o.bad; k++) {
         p = in32(&o); if (o.bad || p >= s->d[i].npg) { o.bad = 1; break; }
@@ -294,7 +304,7 @@ static int load_state(u5s *s)
     if (i < 0) { free(m); return 0; }
     if (i || !on) { free(m); return 1; }
     if (new_machine(s) || u5m_load(s->m, m, mlen)) { free(m); say(s, "the snapshot does not fit this version; starting the player"); return 1; }
-    free(m); s->resumed = 1; s->resumed_at = u5m_time(s->m); s->st = U5S_ON; return 2;
+    free(m); s->dark = dark; s->resumed = 1; s->resumed_at = u5m_time(s->m); s->st = U5S_ON; return 2;
 }
 
 /* ------------------------------------------------------------------ interface */
@@ -382,6 +392,6 @@ int u5s_music_changed(u5s *s) { int n = sync_folder(s, 1); unread(s); return n >
 uint64_t u5s_time(const u5s *s) { return s->base + (s->m ? u5m_time(s->m) : 0); }
 int u5s_state(const u5s *s) { return s->st; }
 const char *u5s_note(const u5s *s) { return s->note; }
-const uint8_t *u5s_screen(u5s *s, uint32_t *serial) { if (serial) *serial = s->serial; return s->pix; }
+const uint8_t *u5s_screen(u5s *s, uint32_t *serial) { static const uint8_t black[128 * 64]; if (serial) *serial = s->serial; return s->dark ? black : s->pix; }
 int u5s_track(u5s *s, u5track *t) { if (s->st != U5S_ON) { memset(t, 0, sizeof *t); return 0; } return u5m_track(s->m, t); }
 int u5s_recording(const u5s *s) { return s->mic; }

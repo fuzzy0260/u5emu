@@ -26,7 +26,9 @@ final class Setup {
 
     static File music(Context c) {
         String p = prefs(c).getString("music", null);
-        return p != null ? new File(p) : new File(Environment.getExternalStorageDirectory(), "YP-U5");
+        if (p != null) return new File(p);
+        File f = new File(Environment.getExternalStorageDirectory(), "u5emu"), old = new File(f.getParentFile(), "YP-U5");
+        return !f.isDirectory() && old.isDirectory() ? old : f;             // YP-U5: the name up to version 0.2
     }
     static void setMusic(Context c, File f) { prefs(c).edit().putString("music", f.getPath()).apply(); }
 

@@ -585,7 +585,7 @@ Android app: sound by ear, microphone, 248 songs, CPU use (see below). Optional:
 ## Track information (core/u5track.c, 2026-12-22)
 `u5m_track(m, &t)`: state, elapsed ms, total, list position and length, rate, bit rate, file name, ID3 title / artist / album. Portable C,
 only reads memory and drive 0, so the Android host can use it as is. Addresses are for firmware 1.57 KR:
-- [0x147AC] = player context on the heap (it moves: 0x34000 without, 0x3C000 with the AUI set); play structure = context + 0xB10:
+- [0x19330] = player context on the heap (until 2026-12-23 [0x147AC] was used, but that is whatever is on the screen) (it moves: 0x34000 without, 0x3C000 with the AUI set); play structure = context + 0xB10:
   +04 state (0 stopped, 3 playing, 4 paused, 5 seeking), +10 file size, +18 file position, +20 elapsed s, +24 elapsed ms, +28 total s,
   +80 rate, +84 channels, +88 kbit/s, +A4 sector of the directory entry (from the partition start).
 - 0x133B8 = position (from 0), 0x133C0 = list length; both stay right in menus (several other copies do not).
@@ -641,6 +641,13 @@ A host folder shown as the FAT32 data drive, instead of u5data.vhd. Portable C (
 - Checked by window messages on a copy: boot, play, all sizes, corners, on top, menu, minimise, power off, 0.6 s / 1.8 s power press, remembered
   place, second start. Playing takes about 40 % of one core, switched off about 0. Not checked: sound by ear, other DPI, two screens, microphone.
 - `VERSION` holds the version of both programs; `build_all.bat` builds both into dist/. The APK keeps the PC's debug key, so it installs over the old one.
+
+## Display off (2026-12-23)
+Some time after the last key (50 s in a new profile) the firmware sends AE (display off) to the OLED and nothing more; the next key sends AF.
+The session ignored both, so the last picture stayed and looked frozen. Now `u5s_screen` is black in between (kept in the state file: bit 1 of the
+"on" word), with command parameters skipped properly. At the same moment [0x147AC] stopped pointing at the player context, so `u5m_track` reported
+"no track" while playing; the phone app then saw nothing playing, and out of sight it would have gone to sleep. [0x19330] is right while playing,
+paused, in menus, dark, woken, after a second start, with and without the AUI set. The Python tools still show the last picture.
 
 ## Small windows (2026-12-23)
 Windows mini mode: 128 x 64 plus a 4 pixel edge, one physical pixel per dot at any dpi, own place in u5emu.ini (mini, mini_x, mini_y). Checked: size,

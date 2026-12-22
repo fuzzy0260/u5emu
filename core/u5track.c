@@ -1,5 +1,5 @@
 /* u5track - see u5track.h. Firmware 1.57 KR:
- *   [0x147AC] -> player context (heap); + 0xB10 = play structure:
+ *   [0x19330] -> player context (heap; [0x147AC] is whatever is on the screen, not always the player); + 0xB10 = play structure:
  *       +04 state  +10 file size  +20 elapsed s  +24 elapsed ms  +28 total s  +80 rate  +84 channels  +88 kbit/s
  *       +A4 sector of the file's directory entry, relative to the partition
  *   0x13300 = volume (0..30)
@@ -9,7 +9,7 @@
 #include "u5int.h"
 #include "u5track.h"
 
-#define P_CONTEXT 0x147ACu
+#define P_CONTEXT 0x19330u
 #define O_PLAY    0xB10u
 #define P_INDEX   0x133B8u
 #define P_COUNT   0x133C0u
