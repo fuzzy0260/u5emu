@@ -18,10 +18,13 @@
     <string name="menu_folder">음악 폴더 바꾸기</string>
     <string name="menu_firmware">펌웨어 다시 가져오기</string>
     <string name="menu_volume">켤 때 볼륨 30으로 시작</string>
+    <string name="menu_resume">상태 저장 (다음에 이어서 시작)</string>
+    <string name="resume_on">다음에 앱을 켤 때 종료한 순간부터 이어집니다.</string>
+    <string name="resume_off">다음에 앱을 켤 때 기기를 새로 켭니다. 기기 설정은 유지됩니다.</string>
     <string name="menu_pip">나갈 때 작은 화면(PIP)으로 보기</string>
     <string name="volume_on">다음에 켤 때부터 볼륨 30으로 시작합니다.</string>
     <string name="volume_off">다음에 켤 때부터 마지막 볼륨으로 시작합니다. 15보다 컸다면 15가 됩니다.</string>
-    <string name="menu_quit">저장하고 종료</string>
+    <string name="menu_quit">종료</string>
     <string name="firmware_warning">기기 설정과 재생 목록이 펌웨어 파일에 담긴 상태로 돌아갑니다. 음악 파일은 그대로입니다.</string>
     <string name="is_off">꺼져 있습니다. 전원 버튼을 길게 누르면 켜집니다.</string>
     <string name="booting">켜는 중…</string>

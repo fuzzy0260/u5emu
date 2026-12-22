@@ -337,7 +337,8 @@ public final class MainActivity extends Activity implements Choreographer.FrameC
         m.getMenu().add(0, 3, 2, R.string.menu_firmware);
         m.getMenu().add(0, 5, 3, R.string.menu_volume).setCheckable(true).setChecked(Setup.fullVolume(this));
         m.getMenu().add(0, 6, 4, R.string.menu_pip).setCheckable(true).setChecked(Setup.pip(this));
-        m.getMenu().add(0, 4, 5, R.string.menu_quit);
+        m.getMenu().add(0, 7, 5, R.string.menu_resume).setCheckable(true).setChecked(Setup.resume(this));
+        m.getMenu().add(0, 4, 6, R.string.menu_quit);
         m.setOnMenuItemClickListener(i -> {
             switch (i.getItemId()) {
                 case 1: Native.powerCycle(); break;
@@ -352,6 +353,10 @@ public final class MainActivity extends Activity implements Choreographer.FrameC
                     Toast.makeText(this, Setup.fullVolume(this) ? R.string.volume_on : R.string.volume_off, Toast.LENGTH_LONG).show();
                     break;
                 case 6: Setup.setPip(this, !Setup.pip(this)); updatePip(); break;
+                case 7:
+                    Setup.setResume(this, !Setup.resume(this));
+                    Toast.makeText(this, Setup.resume(this) ? R.string.resume_on : R.string.resume_off, Toast.LENGTH_LONG).show();
+                    break;
                 case 4: PlayerService.halt(this); finishAndRemoveTask(); break;
             }
             return true;

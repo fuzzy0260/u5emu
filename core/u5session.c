@@ -26,7 +26,7 @@ struct u5s {
     uint32_t reg[6], rtc; int64_t off_at; int have_power, rescan;
     int held[8], nheld, ignore; uint64_t down_at[16], rel_at[16];                /* rel_at: pending release, machine time */
     uint64_t cycle; char note[96];
-    uint8_t frame[4096]; uint32_t nframe; uint8_t pix[128 * 64]; uint32_t serial; int dark, args;    /* display switched off by command; parameters still to come */
+    uint8_t frame[4096]; uint32_t nframe; uint8_t pix[128 * 64]; uint32_t serial; int dark, args, quiet;    /* display switched off by command; parameters still to come */
     uint32_t w0, w0seen; uint64_t w0at; int w0dirty; uint64_t mic_at; int mic;
     FILE *rf; char rpath[PATHMAX];           /* last music file read */
 };
@@ -201,8 +201,8 @@ static void m_lcd(void *ud, int dc, const uint8_t *b, uint32_t n)
     if (s->nframe + n <= 4096) { memcpy(s->frame + s->nframe, b, n); s->nframe += n; } else s->nframe = 5000;         /* not a whole picture */
 }
 static void m_log(void *ud, uint64_t t, const char *msg) { (void)t; say((u5s *)ud, msg); }
-static void m_audio(void *ud, const int16_t *p, uint32_t n, uint32_t rate) { u5s *s = (u5s *)ud; if (s->c.audio) s->c.audio(s->c.ud, p, n, rate); }
-static void m_in(void *ud, int16_t *p, uint32_t n, uint32_t rate) { u5s *s = (u5s *)ud; s->mic = 1; s->mic_at = u5m_time(s->m); if (s->c.audio_in) s->c.audio_in(s->c.ud, p, n, rate); }
+static void m_audio(void *ud, const int16_t *p, uint32_t n, uint32_t rate) { u5s *s = (u5s *)ud; if (s->c.audio && !s->quiet) s->c.audio(s->c.ud, p, n, rate); }
+static void m_in(void *ud, int16_t *p, uint32_t n, uint32_t rate) { u5s *s = (u5s *)ud; s->mic = 1; s->mic_at = u5m_time(s->m); if (s->c.audio_in && !s->quiet) s->c.audio_in(s->c.ud, p, n, rate); }
 
 static int new_machine(u5s *s)
 {
@@ -331,7 +331,10 @@ u5s *u5s_open(const u5sconf *c)
     }
     r = load_state(s);
     if (r == 0 && new_folder(s, 0, 0) < 0) goto bad;
-    if (r == 2) { i = sync_folder(s, 1); unread(s); if (i > 0) begin_cycle(s); }      /* new music: let the firmware save its settings, then start afresh */
+    if (r == 2 && !s->c.resume) {                            /* the firmware saves its settings when it is switched off: let it, unseen and as fast as possible */
+        uint64_t end = u5s_time(s) + 30 * TPS;
+        s->quiet = 1; begin_cycle(s); while (s->st == U5S_ON && u5s_time(s) < end) u5s_run(s, TPS / 50); s->quiet = 0;
+    } else if (r == 2) { i = sync_folder(s, 1); unread(s); if (i > 0) begin_cycle(s); }      /* new music: let the firmware save its settings, then start afresh */
     else power_on(s, r == 0);
     return s;
 bad:

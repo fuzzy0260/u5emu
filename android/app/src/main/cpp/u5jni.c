@@ -22,7 +22,7 @@ enum { EV_BUTTON, EV_CYCLE, EV_VOLUME };
 typedef struct { int kind, a, b; } event;
 static struct {
     pthread_t th; pthread_mutex_t mu; pthread_cond_t cv; int running, quit, visible, asleep;       /* mu guards everything up to 'track' */
-    char *fw, *state, *music; int32_t tz; int vol; event ev[64]; int nev;
+    char *fw, *state, *music; int32_t tz; int vol, resume; event ev[64]; int nev;
     uint8_t pix[128 * 64]; uint32_t serial; int st, rec, speed; char note[96]; int loaded; u5track track;
     u5s *s;                                             /* emulator thread only */
     int16_t ring[RING * 2]; atomic_uint wr, rd; atomic_int playing, broken, dry; uint32_t rate; AAudioStream *out; unsigned prefill;
@@ -113,7 +113,7 @@ static void *run(void *arg)
 {
     u5sconf c; double w0, saved, next = 0, quiet, mark, t, rep = now(), work = 0, on_at = 0; unsigned low = RING; int late = 0; uint64_t v0, vm, v; int i, n, vis, st, busy; event ev[64]; (void)arg;
     setpriority(PRIO_PROCESS, (id_t)gettid(), -16);
-    memset(&c, 0, sizeof c); c.firmware_dir = G.fw; c.state_file = G.state; c.music_dir = G.music; c.seconds_east = G.tz; c.start_volume = G.vol; c.log = s_log; c.audio = s_audio; c.audio_in = s_mic;
+    memset(&c, 0, sizeof c); c.firmware_dir = G.fw; c.state_file = G.state; c.music_dir = G.music; c.seconds_east = G.tz; c.start_volume = G.vol; c.resume = G.resume; c.log = s_log; c.audio = s_audio; c.audio_in = s_mic;
     G.s = u5s_open(&c);
     if (!G.s) { pthread_mutex_lock(&G.mu); G.st = U5S_FAILED; strcpy(G.note, "no firmware"); pthread_mutex_unlock(&G.mu); return 0; }
     w0 = saved = quiet = mark = now(); v0 = vm = u5s_time(G.s); publish(1);
@@ -169,10 +169,10 @@ static void *run(void *arg)
 static char *str(JNIEnv *e, jbyteArray a) { jsize n = (*e)->GetArrayLength(e, a); char *s = calloc(1, (size_t)n + 1); if (s) (*e)->GetByteArrayRegion(e, a, 0, n, (jbyte *)s); return s; }
 static jbyteArray bytes(JNIEnv *e, const char *s) { jsize n = (jsize)strlen(s); jbyteArray a = (*e)->NewByteArray(e, n); if (a) (*e)->SetByteArrayRegion(e, a, 0, n, (const jbyte *)s); return a; }
 
-JF(void, start)(JNIEnv *e, jclass k, jbyteArray fw, jbyteArray state, jbyteArray music, jint tz, jint vol)
+JF(void, start)(JNIEnv *e, jclass k, jbyteArray fw, jbyteArray state, jbyteArray music, jint tz, jint vol, jboolean resume)
 {
     (void)k; if (G.running) return;
-    free(G.fw); free(G.state); free(G.music); G.fw = str(e, fw); G.state = str(e, state); G.music = str(e, music); G.tz = tz; G.vol = vol;
+    free(G.fw); free(G.state); free(G.music); G.fw = str(e, fw); G.state = str(e, state); G.music = str(e, music); G.tz = tz; G.vol = vol; G.resume = resume;
     G.quit = G.nev = G.loaded = G.rec = 0; G.st = U5S_BOOTING; G.note[0] = 0; G.serial = 0; memset(&G.track, 0, sizeof G.track); memset(G.pix, 0, sizeof G.pix);
     G.running = !pthread_create(&G.th, 0, run, 0);
 }

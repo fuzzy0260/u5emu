@@ -649,6 +649,12 @@ The session ignored both, so the last picture stayed and looked frozen. Now `u5s
 "no track" while playing; the phone app then saw nothing playing, and out of sight it would have gone to sleep. [0x19330] is right while playing,
 paused, in menus, dark, woken, after a second start, with and without the AUI set. The Python tools still show the last picture.
 
+## Starting afresh instead of the snapshot (2026-12-23)
+`u5sconf.resume` (0 by default; menu item in both programs). The state file is written as before, snapshot included, so nothing is lost when the
+phone kills the app. With resume off `u5s_open` continues the snapshot only to hold the power button, unheard and unpaced (0.1-1 s), so that the
+firmware saves its settings, and then boots. Player screen after 8-11 s of device time; the firmware goes on with the last song by itself.
+With `YPU5_AUI` still in the music folder every boot copies the sounds again (19 s).
+
 ## Small windows (2026-12-23)
 Windows mini mode: 128 x 64 plus a 4 pixel edge, one physical pixel per dot at any dpi, own place in u5emu.ini (mini, mini_x, mini_y). Checked: size,
 at most 16 levels (nothing blurred), keys, sticking, both places kept over a restart. Android: picture-in-picture entered automatically

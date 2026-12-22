@@ -7,7 +7,7 @@ if "%JAVA_HOME%"=="" set JAVA_HOME=E:\Android\jdk-21.0.13.1+2
 if "%ANDROID_HOME%"=="" set ANDROID_HOME=E:\Android\Sdk
 if not exist dist mkdir dist
 call win\build.bat || goto bad
-copy /y win\u5emu\u5emu.exe dist\u5emu-%V%.exe >nul || goto bad
+copy /y win\build\u5emu.exe dist\u5emu-%V%.exe >nul || goto bad
 pushd android
 call E:\Android\gradle-8.9\bin\gradle.bat --console=plain -q assembleDebug || (popd & goto bad)
 popd

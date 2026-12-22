@@ -13,7 +13,7 @@ final class Native {
     static final int ON = 0, BOOTING = 1, OFF = 2, FAILED = 3;
     static final int STOPPED = 0, PLAYING = 3, PAUSED = 4, SEEKING = 5;
 
-    static native void start(byte[] firmware, byte[] state, byte[] music, int secondsEast, int startVolume);
+    static native void start(byte[] firmware, byte[] state, byte[] music, int secondsEast, int startVolume, boolean resume);
     static native void stop();
     static native void button(int button, boolean down);
     static native void powerCycle();

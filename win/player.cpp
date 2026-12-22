@@ -16,7 +16,7 @@ struct Event { int kind, a, b; };
 static struct {
     HANDLE thread, wake; CRITICAL_SECTION mu; bool ready, quit;           /* mu guards up to 'st' */
     Event ev[64]; int nev; uint8_t pix[128 * 64]; uint32_t serial; Info st;
-    std::string fw, state, music; int vol; FILE *log;
+    std::string fw, state, music; int vol; bool resume; FILE *log;
     u5s *s;                                             /* emulator thread only */
 } G;
 
@@ -121,7 +121,7 @@ static void publish(bool track)
 static DWORD WINAPI run(void *)
 {
     TIME_ZONE_INFORMATION z; DWORD d = GetTimeZoneInformation(&z); u5sconf c = {}; Event ev[64];
-    c.firmware_dir = G.fw.c_str(); c.state_file = G.state.c_str(); c.music_dir = G.music.c_str(); c.start_volume = G.vol; c.log = s_log; c.audio = s_audio; c.audio_in = s_mic;
+    c.firmware_dir = G.fw.c_str(); c.state_file = G.state.c_str(); c.music_dir = G.music.c_str(); c.start_volume = G.vol; c.resume = G.resume; c.log = s_log; c.audio = s_audio; c.audio_in = s_mic;
     c.seconds_east = -60 * (z.Bias + (d == TIME_ZONE_ID_DAYLIGHT ? z.DaylightBias : d == TIME_ZONE_ID_STANDARD ? z.StandardBias : 0));
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST); timeBeginPeriod(1); memset(&cur, 0, sizeof cur); cur_loaded = false; speed = 0;
     G.s = u5s_open(&c);
@@ -165,11 +165,11 @@ static DWORD WINAPI run(void *)
 }
 
 /* ---- called by the window */
-bool player_start(const std::string &fw, const std::string &state, const std::string &music, int vol, bool log)
+bool player_start(const std::string &fw, const std::string &state, const std::string &music, int vol, bool resume, bool log)
 {
     if (G.thread) return true;
     if (!G.ready) { InitializeCriticalSection(&G.mu); G.wake = CreateEventW(0, FALSE, FALSE, 0); G.ready = true; }
-    G.fw = fw; G.state = state; G.music = music; G.vol = vol; G.quit = false; G.nev = 0; G.st = Info(); memset(G.pix, 0, sizeof G.pix); G.serial++;
+    G.fw = fw; G.state = state; G.music = music; G.vol = vol; G.resume = resume; G.quit = false; G.nev = 0; G.st = Info(); memset(G.pix, 0, sizeof G.pix); G.serial++;
     if (log && !G.log) G.log = _wfopen(L"u5emu.log", L"w");
     G.thread = CreateThread(0, 0, run, 0, 0, 0); return G.thread != 0;
 }

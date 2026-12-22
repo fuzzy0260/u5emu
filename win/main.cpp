@@ -19,11 +19,11 @@ using std::min; using std::max;
 using namespace Gdiplus;
 typedef std::wstring wstr;
 static const wchar_t *CLASS = L"u5emu", *NAME = L"u5emu";
-enum { M_TOP = 100, M_FULL, M_MUSIC, M_CYCLE, M_KEYS, M_MIN, M_QUIT, M_MINI, M_SIZE = 200 };
+enum { M_TOP = 100, M_FULL, M_MUSIC, M_CYCLE, M_KEYS, M_MIN, M_QUIT, M_MINI, M_RESUME, M_SIZE = 200 };
 static const struct { int percent; const wchar_t *name; } SIZES[] = { { 100, L"아주 작게" }, { 125, L"작게" }, { 150, L"보통" }, { 200, L"크게" }, { 300, L"아주 크게" } };
 /* 100 = one pixel for each dot of the display at 96 dpi; the gaps between the dots show from 150 */
 
-static HWND wnd; static wstr dir, ini, music; static bool top, fullvol, logging, closing, mini, hover, playing, off; static int size_ = 150, dpi = 96;
+static HWND wnd; static wstr dir, ini, music; static bool top, fullvol, resume, logging, closing, mini, hover, playing, off; static int size_ = 150, dpi = 96;
 static uint8_t pix[128 * 64]; static uint32_t serial; static bool dirty;
 static wstr title;
 
@@ -212,7 +212,7 @@ static int key(WPARAM k)
     case VK_UP: return U5S_UP; case VK_DOWN: return U5S_DOWN; case VK_LEFT: return U5S_LEFT; case VK_RIGHT: return U5S_RIGHT; case VK_RETURN: case VK_SPACE: return U5S_OK;
     case VK_ESCAPE: case VK_BACK: return U5S_BACK; case 'M': case VK_TAB: return U5S_MORE; case 'P': return U5S_POWER; } return 0;
 }
-static bool start() { return player_start(utf8(dir + L"firmware"), utf8(dir + L"u5emu.state"), utf8(music), fullvol ? 30 : 0, logging); }
+static bool start() { return player_start(utf8(dir + L"firmware"), utf8(dir + L"u5emu.state"), utf8(music), fullvol ? 30 : 0, resume, logging); }
 static wstr song(const Info &s)
 {
     if (!s.loaded || s.state != U5S_ON) return L"";
@@ -254,10 +254,11 @@ static void menu(int x, int y)
     for (int i = 0; i < (int)(sizeof SIZES / sizeof *SIZES); i++) AppendMenuW(z, !mini && size_ == SIZES[i].percent ? MF_CHECKED : 0, M_SIZE + i, SIZES[i].name);
     AppendMenuW(m, MF_POPUP, (UINT_PTR)z, L"크기(&S)");
     AppendMenuW(m, fullvol ? MF_CHECKED : 0, M_FULL, L"켤 때 볼륨 30으로 시작(&V)");
+    AppendMenuW(m, resume ? MF_CHECKED : 0, M_RESUME, L"상태 저장: 다음에 이어서 시작(&E)");
     AppendMenuW(m, MF_SEPARATOR, 0, 0);
     AppendMenuW(m, 0, M_MUSIC, L"음악 폴더 바꾸기(&F)…"); AppendMenuW(m, 0, M_CYCLE, L"껐다 켜기 (새 음악 찾기)(&R)"); AppendMenuW(m, 0, M_KEYS, L"키보드 안내(&K)");
     AppendMenuW(m, MF_SEPARATOR, 0, 0);
-    AppendMenuW(m, 0, M_MIN, L"최소화(&N)"); AppendMenuW(m, 0, M_QUIT, L"저장하고 종료(&X)");
+    AppendMenuW(m, 0, M_MIN, L"최소화(&N)"); AppendMenuW(m, 0, M_QUIT, L"종료(&X)");
     SetForegroundWindow(wnd); TrackPopupMenu(m, TPM_RIGHTBUTTON, x, y, 0, wnd, 0); DestroyMenu(m);
 }
 static void quit()
@@ -273,6 +274,7 @@ static void command(int id)
     case M_MINI: set_mini(!mini); break;
     case M_TOP: top = !top; on_top(); put(L"top", top ? L"1" : L"0"); break;
     case M_FULL: fullvol = !fullvol; put(L"full_volume", fullvol ? L"1" : L"0"); player_start_volume(fullvol ? 30 : 0); break;
+    case M_RESUME: resume = !resume; put(L"resume", resume ? L"1" : L"0"); break;
     case M_MUSIC: change_music(); break;
     case M_CYCLE: player_cycle(); break;
     case M_KEYS: MessageBoxW(wnd, L"방향키: 위 / 아래 / 왼쪽 / 오른쪽\nEnter, Space: OK\nEsc, Backspace: 뒤로\nM, Tab: … (길게: 녹음)\nP: 전원 (짧게: 잠금, 3초: 끄기, 꺼졌을 때 1.5초: 켜기)\n\n버튼이 아닌 곳을 끌면 창이 움직이고, 두 번 누르면 미니 모드로 바뀝니다.", L"u5emu " VERSION, MB_OK); break;
@@ -330,7 +332,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR args, int)
     for (const wchar_t *f : { L"sec2_play.bin", L"sys_50.bin", L"sys_60.bin", L"sys_70.bin", L"hidden_0B.bin", L"hidden_0C.bin" })
         if (!is_file(dir + L"firmware\\" + f)) { MessageBoxW(0, (L"펌웨어 파일이 없습니다: firmware\\" + wstr(f) + L"\n\ntools\\make_firmware.py로 만든 u5firmware.zip을 아래 폴더에 풀어 주세요.\n" + dir + L"firmware").c_str(), NAME, MB_ICONERROR); return 1; }
     GetPrivateProfileStringW(L"player", L"music", L"", p, 2048, ini.c_str()); music = p; size_ = get(L"size", 150); if (size_ < 100 || size_ > 400) size_ = 150;
-    top = get(L"top", 0) != 0; mini = get(L"mini", 0) != 0; fullvol = get(L"full_volume", 1) != 0;
+    top = get(L"top", 0) != 0; mini = get(L"mini", 0) != 0; fullvol = get(L"full_volume", 1) != 0; resume = get(L"resume", 0) != 0;
     if (!is_file(ini)) { FILE *f = _wfopen(ini.c_str(), L"wb"); if (f) { fwrite("\xFF\xFE", 1, 2, f); fclose(f); } }    /* UTF-16, for Korean folder names */
 
     WNDCLASSEXW c = { sizeof c }; c.style = CS_DBLCLKS; c.lpfnWndProc = proc; c.hInstance = inst; c.lpszClassName = CLASS; c.hCursor = LoadCursorW(0, (LPCWSTR)IDC_ARROW);

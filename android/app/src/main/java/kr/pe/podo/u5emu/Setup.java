@@ -40,6 +40,10 @@ final class Setup {
     static void setFullVolume(Context c, boolean v) { prefs(c).edit().putBoolean("full_volume", v).apply(); }
     static int startVolume(Context c) { return fullVolume(c) ? 30 : 0; }
 
+    /** Go on exactly where the last session ended; otherwise the player starts afresh, with its settings kept. */
+    static boolean resume(Context c) { return prefs(c).getBoolean("resume", false); }
+    static void setResume(Context c, boolean v) { prefs(c).edit().putBoolean("resume", v).apply(); }
+
     /** Leaving the app leaves the player's display behind in a small window. */
     static boolean pip(Context c) { return prefs(c).getBoolean("pip", true); }
     static void setPip(Context c, boolean v) { prefs(c).edit().putBoolean("pip", v).apply(); }

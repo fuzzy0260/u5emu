@@ -53,6 +53,14 @@ public final class PlayerService extends Service {
         new Handler(Looper.getMainLooper()).postDelayed(() -> Native.button(button, false), 150);
     }
 
+    /** The player may still be starting: its buttons work a little after it is on. */
+    private void tapWhenOn(int button, int tries) {
+        if (new Native.Status().power != Native.BOOTING) { tap(button); return; }
+        if (tries > 0) h.postDelayed(() -> { if (new Native.Status().power == Native.BOOTING) tapWhenOn(button, tries - 1);
+            else h.postDelayed(() -> { if (button != Native.OK || !new Native.Status().playing()) tap(button); }, 5000);         // it often plays on by itself
+        }, 1000);
+    }
+
     @Override public IBinder onBind(Intent i) { return null; }
 
     @Override public void onCreate() {
@@ -100,13 +108,13 @@ public final class PlayerService extends Service {
             Native.allowMic(checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED);
             Native.setVisible(visible);
             Native.start(utf(Setup.firmware(this).getPath()), utf(Setup.state(this).getPath()), utf(Setup.music(this).getPath()),
-                    TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 1000, Setup.startVolume(this));
+                    TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 1000, Setup.startVolume(this), Setup.resume(this));
             running = true;
             session.setActive(true);
         }
         goForeground(new Native.Status());
         int b = PLAY.equals(a) ? Native.OK : NEXT.equals(a) ? Native.RIGHT : PREV.equals(a) ? Native.LEFT : 0;
-        if (b != 0) h.postDelayed(() -> tap(b), fresh ? 1500 : 0);
+        if (b != 0) h.postDelayed(() -> tapWhenOn(b, 40), fresh ? 1500 : 0);
         h.removeCallbacks(poll);
         h.post(poll);
         return START_NOT_STICKY;

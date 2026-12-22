@@ -8,7 +8,7 @@ extern "C" {
 
 struct Info { int state = U5S_BOOTING, speed = 0; bool loaded = false; u5track track = {}; char note[96] = ""; };
 
-bool player_start(const std::string &firmware, const std::string &state, const std::string &music, int start_volume, bool log);
+bool player_start(const std::string &firmware, const std::string &state, const std::string &music, int start_volume, bool resume, bool log);
 void player_stop();                                     /* saves; returns when everything is written */
 void player_button(int button, bool down);
 void player_cycle();

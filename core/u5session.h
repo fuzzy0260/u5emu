@@ -23,12 +23,13 @@ typedef struct u5sconf {
     void (*log)(void *ud, const char *msg);                  /* may be NULL */
     void (*audio)(void *ud, const int16_t *pcm, uint32_t frames, uint32_t rate);         /* interleaved stereo */
     void (*audio_in)(void *ud, int16_t *pcm, uint32_t frames, uint32_t rate);            /* may be NULL (silence) */
+    int32_t resume;                                          /* 1 = go on exactly where the last session ended; 0 = start the player afresh, with its settings kept */
 } u5sconf;
 
 enum { U5S_ON, U5S_BOOTING, U5S_OFF, U5S_FAILED };
 enum { U5S_UP = 3, U5S_DOWN = 4, U5S_LEFT = 2, U5S_RIGHT = 1, U5S_OK = 5, U5S_BACK = 6, U5S_POWER = 8, U5S_MORE = 10 };
 
-/* Switch on: continue where the state file ends, or start the firmware. NULL = out of memory or no firmware. */
+/* Switch on: start the firmware, or continue where the state file ends (resume). NULL = out of memory or no firmware. */
 U5API u5s *u5s_open(const u5sconf *c);
 U5API void u5s_close(u5s *s);                                /* saves first */
 
