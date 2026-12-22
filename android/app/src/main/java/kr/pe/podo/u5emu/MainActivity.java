@@ -6,6 +6,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -19,29 +20,48 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.provider.Settings;
+import android.text.SpannableString;
+import android.text.TextUtils;
+import android.text.style.ForegroundColorSpan;
+import android.text.style.RelativeSizeSpan;
+import android.util.Log;
+import android.util.TypedValue;
 import android.view.Choreographer;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.GridLayout;
+import android.widget.ImageButton;
 import android.widget.LinearLayout;
 import android.widget.PopupMenu;
 import android.widget.TextView;
 import java.io.File;
+import java.io.IOException;
 import java.util.Locale;
+import org.json.JSONException;
 
 /** The player: its display and its buttons. Before that, the first-time setup. */
 public final class MainActivity extends Activity implements Choreographer.FrameCallback {
     private static final int ZIP = 1, FOLDER = 2, MIC = 3, NOTIFY = 4;
-    private Lcd lcd;
+    interface Display { void refresh(); }
+    private Display lcd;
     private TextView song, info;
     private boolean shown, askedMic, askedNotify, importing;
     private int tick;
 
-    @Override protected void onCreate(Bundle b) { super.onCreate(b); }
+    @Override protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        setOrientation(Setup.ready(this) && Setup.landscape(this));
+    }
+    /** Upright: large keys. Lying: the player itself. The phone's own rotation setting does not matter. */
+    private void setOrientation(boolean landscape) {
+        setRequestedOrientation(landscape ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE : ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+    }
 
     @Override protected void onStart() {
         super.onStart();
@@ -58,11 +78,11 @@ public final class MainActivity extends Activity implements Choreographer.FrameC
 
     private void build() {
         Choreographer.getInstance().removeFrameCallback(this);
-        lcd = null;
-        if (!Setup.ready(this)) { setupScreen(); return; }
+        lcd = null; song = info = null;
+        if (!Setup.ready(this)) { setOrientation(false); bars(true); setupScreen(); return; }
         File m = Setup.music(this);
         if (!m.isDirectory()) new File(m, "Music").mkdirs();
-        playerScreen();
+        showPlayer();
         PlayerService.visible = true;
         Native.setVisible(true);
         PlayerService.start(this);
@@ -74,6 +94,12 @@ public final class MainActivity extends Activity implements Choreographer.FrameC
     }
 
     private int dp(float v) { return Math.round(v * getResources().getDisplayMetrics().density); }
+    private void bars(boolean show) {
+        WindowInsetsController w = getWindow().getDecorView().getWindowInsetsController();
+        if (w == null) return;
+        w.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+        if (show) w.show(WindowInsets.Type.systemBars()); else w.hide(WindowInsets.Type.systemBars());
+    }
     private LinearLayout page() {
         LinearLayout l = new LinearLayout(this);
         l.setOrientation(LinearLayout.VERTICAL);
@@ -138,10 +164,69 @@ public final class MainActivity extends Activity implements Choreographer.FrameC
     private void message(String t) { new AlertDialog.Builder(this).setMessage(t).setPositiveButton(android.R.string.ok, null).show(); }
 
     // ---- the player
+    private void showPlayer() {
+        boolean land = Setup.landscape(this);
+        lcd = null; song = info = null;
+        setOrientation(land);
+        if (land) try { deviceScreen(); } catch (IOException | JSONException e) { Log.e("u5emu", "device screen", e); land = false; setOrientation(false); }
+        if (!land) playerScreen();
+        bars(!land);
+    }
+    private void rotate(View v) {
+        Setup.setLandscape(this, !Setup.landscape(this));
+        showPlayer();
+    }
+    /** The app's own two buttons, kept apart from the player's. */
+    private LinearLayout tools() {
+        LinearLayout l = new LinearLayout(this);
+        tool(l, R.drawable.ic_rotate, R.string.rotate, this::rotate);
+        tool(l, R.drawable.ic_menu, R.string.menu, this::menu);
+        return l;
+    }
+    private void tool(LinearLayout l, int icon, int text, View.OnClickListener c) {
+        ImageButton b = new ImageButton(this);
+        b.setImageResource(icon);
+        b.setContentDescription(getString(text));
+        TypedValue t = new TypedValue();
+        getTheme().resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, t, true);
+        b.setBackgroundResource(t.resourceId);
+        b.setAlpha(0.8f);
+        b.setOnClickListener(c);
+        l.addView(b, new LinearLayout.LayoutParams(dp(52), dp(52)));
+    }
+
+    /** Lying: the picture of the player over the whole screen. */
+    private void deviceScreen() throws IOException, JSONException {
+        DeviceView d = new DeviceView(this);
+        FrameLayout f = new FrameLayout(this);
+        f.addView(d, new FrameLayout.LayoutParams(-1, -1));
+        f.addView(tools(), new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.END));
+        song = new TextView(this);
+        song.setTextColor(0xFFD8DBE0); song.setTextSize(14); song.setMaxLines(2); song.setEllipsize(TextUtils.TruncateAt.END);
+        f.addView(song, new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.START));
+        info = new TextView(this);
+        info.setTextColor(0xFF9AA0A8); info.setTextSize(13); info.setPadding(0, 0, 0, dp(16));
+        f.addView(info, new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
+        f.getChildAt(1).setOnApplyWindowInsetsListener((v, i) -> {
+            android.graphics.Insets s = i.getInsets(WindowInsets.Type.displayCutout());
+            v.setPadding(0, s.top + dp(8), s.right + dp(16), 0);
+            f.getChildAt(2).setPadding(s.left + dp(24), s.top + dp(14), dp(150), 0);
+            return i;
+        });
+        setContentView(f);
+        lcd = d;
+    }
+
+    /** Upright: the display and large keys. */
     private void playerScreen() {
         LinearLayout l = page();
-        lcd = new Lcd(this);
-        l.addView(lcd, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout.LayoutParams end = new LinearLayout.LayoutParams(-2, -2);
+        end.gravity = Gravity.END;
+        l.addView(tools(), end);
+        l.addView(new View(this), new LinearLayout.LayoutParams(1, 0, 1));
+        Lcd view = new Lcd(this);
+        lcd = view;
+        l.addView(view, new LinearLayout.LayoutParams(-1, -2));
         song = label(l, "", 0xFFE0E0E0, 15);
         song.setMinLines(2);
         info = label(l, "", 0xFF8FA08F, 12);
@@ -150,14 +235,17 @@ public final class MainActivity extends Activity implements Choreographer.FrameC
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-2, -2);
         p.topMargin = dp(12);
         l.addView(g, p);
-        key(g, "…", Native.MORE, 0, 0); key(g, "▲", Native.UP, 0, 1); key(g, "↩", Native.BACK, 0, 2);
+        SpannableString more = new SpannableString("···/●");
+        more.setSpan(new ForegroundColorSpan(0xFFE0344A), 4, 5, 0);
+        more.setSpan(new RelativeSizeSpan(0.6f), 4, 5, 0);
+        key(g, more, Native.MORE, 0, 0).setContentDescription(getString(R.string.more));
+        key(g, "▲", Native.UP, 0, 1);
+        key(g, "↩", Native.BACK, 0, 2).setContentDescription(getString(R.string.back));
         key(g, "◀", Native.LEFT, 1, 0); key(g, "OK", Native.OK, 1, 1); key(g, "▶", Native.RIGHT, 1, 2);
         key(g, getString(R.string.power), Native.POWER, 2, 0); key(g, "▼", Native.DOWN, 2, 1);
-        TextView menu = cell(g, "☰", 2, 2);
-        menu.setContentDescription(getString(R.string.menu));
-        menu.setOnClickListener(this::menu);
+        l.addView(new View(this), new LinearLayout.LayoutParams(1, 0, 1));
     }
-    private TextView cell(GridLayout g, String t, int row, int col) {
+    private TextView cell(GridLayout g, CharSequence t, int row, int col) {
         TextView v = new TextView(this);
         v.setText(t); v.setTextColor(Color.WHITE); v.setTextSize(22); v.setGravity(Gravity.CENTER);
         StateListDrawable s = new StateListDrawable();
@@ -172,13 +260,15 @@ public final class MainActivity extends Activity implements Choreographer.FrameC
     private GradientDrawable round(int c) { GradientDrawable d = new GradientDrawable(); d.setColor(c); d.setCornerRadius(dp(14)); return d; }
 
     @SuppressLint("ClickableViewAccessibility")
-    private void key(GridLayout g, String t, int button, int row, int col) {
-        cell(g, t, row, col).setOnTouchListener((v, e) -> {
+    private TextView key(GridLayout g, CharSequence t, int button, int row, int col) {
+        TextView k = cell(g, t, row, col);
+        k.setOnTouchListener((v, e) -> {
             int a = e.getActionMasked();
             if (a == MotionEvent.ACTION_DOWN) { v.setPressed(true); v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY); Native.button(button, true); }
             else if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) { v.setPressed(false); Native.button(button, false); }
             return true;
         });
+        return k;
     }
 
     private void menu(View v) {
@@ -213,7 +303,7 @@ public final class MainActivity extends Activity implements Choreographer.FrameC
         if (s.power == Native.OFF) b = getString(R.string.is_off);
         else if (s.power == Native.FAILED) b = getString(R.string.failed, s.note);
         else if (s.power == Native.BOOTING) b = getString(R.string.booting);
-        else b = getString(R.string.speed, s.speed) + (s.note.isEmpty() ? "" : "   " + s.note);
+        else b = (lcd instanceof DeviceView ? "" : getString(R.string.speed, s.speed) + "   ") + s.note;     // lying: only what the display does not say
         if (!a.contentEquals(song.getText())) song.setText(a);
         if (!b.contentEquals(info.getText())) info.setText(b);
         if (s.recording && !askedMic && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -225,7 +315,7 @@ public final class MainActivity extends Activity implements Choreographer.FrameC
     private static String clock(int ms) { return String.format(Locale.ROOT, "%d:%02d", ms / 60000, ms / 1000 % 60); }
 
     /** The 128 x 64 display, enlarged without smoothing. */
-    private static final class Lcd extends View {
+    private static final class Lcd extends View implements Display {
         private final int[] px = new int[128 * 64];
         private final Bitmap bmp = Bitmap.createBitmap(128, 64, Bitmap.Config.ARGB_8888);
         private final Paint paint = new Paint();
@@ -233,7 +323,7 @@ public final class MainActivity extends Activity implements Choreographer.FrameC
         private int serial = -1;
 
         Lcd(Context c) { super(c); paint.setFilterBitmap(false); setBackgroundColor(Color.BLACK); }
-        void refresh() {
+        @Override public void refresh() {
             int s = Native.screen(px, serial);
             if (s == serial) return;
             serial = s;

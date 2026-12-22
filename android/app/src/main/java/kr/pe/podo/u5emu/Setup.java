@@ -30,6 +30,9 @@ final class Setup {
     }
     static void setMusic(Context c, File f) { prefs(c).edit().putString("music", f.getPath()).apply(); }
 
+    static boolean landscape(Context c) { return prefs(c).getBoolean("landscape", false); }
+    static void setLandscape(Context c, boolean v) { prefs(c).edit().putBoolean("landscape", v).apply(); }
+
     static boolean hasFirmware(Context c) {
         for (String n : FILES) if (!new File(firmware(c), n).isFile()) return false;
         return true;

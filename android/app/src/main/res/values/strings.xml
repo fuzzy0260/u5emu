@@ -10,6 +10,9 @@
     <string name="bad_zip">필요한 펌웨어 파일이 들어 있지 않습니다</string>
     <string name="bad_folder">이 폴더는 쓸 수 없습니다. 폰의 저장공간에 있는 폴더를 고르세요.</string>
     <string name="power">전원</string>
+    <string name="more">더보기, 길게 누르면 녹음</string>
+    <string name="back">뒤로</string>
+    <string name="rotate">가로/세로 전환</string>
     <string name="menu">메뉴</string>
     <string name="menu_rescan">껐다 켜기 (새 음악 찾기)</string>
     <string name="menu_folder">음악 폴더 바꾸기</string>

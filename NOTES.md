@@ -617,6 +617,8 @@ A host folder shown as the FAT32 data drive, instead of u5data.vhd. Portable C (
 - First run on a phone (Galaxy S23 Ultra, Android 16, 8 songs): setup, boot, list, playback at 99-100 %, media keys with the screen off,
   sleep and wake, resume after a force-stop (same millisecond) all work. Playing takes about 70 % of one core; the sound buffer ran dry
   once in the session, at a track change right after waking. Not checked: sound by ear, microphone, 248 songs, battery use.
+- Two screens: upright (large keys) and lying (`DeviceView`: the pictures and `button_map.png` from design/assets, several fingers at once,
+  dots of the display with a 1-pixel gap from size x4 up). Checked on the S23 Ultra: size x5, every button, lock screen, both layouts.
 - `[pace]` in logcat (tag u5emu) every 10 s: speed, share of a core, lowest sound buffer, times it ran dry, late wake-ups.
 - `adb push` from Windows cuts Korean file names when the target is a folder; push the folder that holds the files instead.
 - sdkmanager's .bat splits `ndk;28...` at the semicolon and still exits 0; `android.exe sdk install ndk/28.2.13676358` works.

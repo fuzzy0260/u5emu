@@ -15,6 +15,9 @@ android {
         // the emulator must be fast in every build type
         externalNativeBuild { ndkBuild { arguments "APP_OPTIM=release", "APP_PLATFORM=android-30" } }
     }
+    // the pictures of the player are used as they are; the files for people are left out
+    sourceSets { main { assets.srcDirs += "../../design/assets" } }
+    androidResources { ignoreAssetsPattern "!player.png:!*.svg:!*.md:!.*" }
     externalNativeBuild { ndkBuild { path "src/main/cpp/Android.mk" } }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
