@@ -268,7 +268,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, LPWSTR args, int)
     if (GetLastError() == ERROR_ALREADY_EXISTS) { HWND o = FindWindowW(CLASS, 0); if (o) { if (IsIconic(o)) ShowWindow(o, SW_RESTORE); SetForegroundWindow(o); } return 0; }
     CoInitializeEx(0, COINIT_APARTMENTTHREADED); GdiplusStartupInput gi; ULONG_PTR gt; GdiplusStartup(&gt, &gi, 0); logging = wcsstr(args, L"--log") != 0;
     for (const wchar_t *f : { L"sec2_play.bin", L"sys_50.bin", L"sys_60.bin", L"sys_70.bin", L"hidden_0B.bin", L"hidden_0C.bin" })
-        if (!is_file(dir + L"firmware\\" + f)) { MessageBoxW(0, (L"펌웨어 파일이 없습니다: firmware\\" + wstr(f) + L"\n\ntools\\make_phone_zip.py로 만든 u5firmware.zip을 아래 폴더에 풀어 주세요.\n" + dir + L"firmware").c_str(), NAME, MB_ICONERROR); return 1; }
+        if (!is_file(dir + L"firmware\\" + f)) { MessageBoxW(0, (L"펌웨어 파일이 없습니다: firmware\\" + wstr(f) + L"\n\ntools\\make_firmware.py로 만든 u5firmware.zip을 아래 폴더에 풀어 주세요.\n" + dir + L"firmware").c_str(), NAME, MB_ICONERROR); return 1; }
     GetPrivateProfileStringW(L"player", L"music", L"", p, 2048, ini.c_str()); music = p; size_ = get(L"size", 150); if (size_ < 100 || size_ > 400) size_ = 150;
     top = get(L"top", 0) != 0; fullvol = get(L"full_volume", 1) != 0;
     if (!is_file(ini)) { FILE *f = _wfopen(ini.c_str(), L"wb"); if (f) { fwrite("\xFF\xFE", 1, 2, f); fclose(f); } }    /* UTF-16, for Korean folder names */

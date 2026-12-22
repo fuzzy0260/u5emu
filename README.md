@@ -7,6 +7,8 @@
 > 펌웨어(.ROM/.sb)와 개인 데이터는 이 저장소에 들어 있지 않습니다. 직접 가진 기기와
 > 업데이트 파일로만 실행할 수 있습니다. 자세한 분석 기록은 [NOTES.md](NOTES.md)에 있습니다.
 
+> **처음 설치한다면 [MANUAL.md](MANUAL.md)를 보세요.** 필요한 파일부터 Windows와 폰에서 켜기까지 순서대로 적어 두었습니다.
+
 ## u5emu: Windows, 안드로이드 프로그램
 
 평소에 쓰는 프로그램입니다. 버전은 `VERSION` 파일 하나로 같이 관리합니다.
@@ -41,7 +43,9 @@
 **속도**: 부팅 구간은 실제 시간으로 약 46초 걸립니다(Unicorn 약 8 MIPS). 부팅 뒤 메뉴 화면은 실시간보다 빠르지만,
 음악 재생 중에는 실제 속도의 약 45%입니다(MP3 디코딩 때문). 실험은 스냅샷에서 이어 하면 몇 초면 됩니다.
 
-## 준비물
+## 준비물 (개발·분석용 Python 도구)
+
+여기부터는 초기 분석에 쓴 Python 도구의 설명입니다. 평소에 쓰기만 한다면 [MANUAL.md](MANUAL.md)로 충분합니다.
 
 - Windows, Python 3.12
 - Python 패키지:
@@ -182,6 +186,7 @@ python -I u5gui.py --py                     # 예전 Python+Unicorn 에뮬레이
 | `tools/snapshot.py` | 머신 전체 상태 저장/복원 |
 | `tools/u5player.py` | 부팅·버튼 입력·화면 저장 CLI |
 | `tools/u5gui.py` | 실시간 창: 화면 + 버튼(키보드/마우스) + 소리 |
+| `tools/make_firmware.py` | `YP-U5.ROM` 하나로 `u5firmware.zip` 만들기 |
 | `tools/sb_unpack.ps1` | SB2 펌웨어 복호화와 섹션 추출 |
 | `tools/make_vhd.py`, `verify_vhd.py`, `format_fat.py` | FAT32 VHD 만들기·검증, 숨김 드라이브 포맷 |
 | `tools/test_rom_native.py` | 네이티브 ROM 함수를 Python 기준값과 무작위 대조 |

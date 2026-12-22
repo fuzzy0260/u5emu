@@ -642,6 +642,11 @@ A host folder shown as the FAT32 data drive, instead of u5data.vhd. Portable C (
   place, second start. Playing takes about 40 % of one core, switched off about 0. Not checked: sound by ear, other DPI, two screens, microphone.
 - `VERSION` holds the version of both programs; `build_all.bat` builds both into dist/. The APK keeps the PC's debug key, so it installs over the old one.
 
+## Everything from the ROM file alone (2026-12-23)
+`tools/make_firmware.py YP-U5.ROM` makes the six files of u5firmware.zip in 2 s: `play` decrypted, the ROM itself as each system drive, two blank
+FAT hidden drives. No Live Update run and no VHD needed. Checked from a fresh clone: both builds, first start, setup, play, off and on; sounds
+from `YPU5_AUI` in the music folder are taken over in the first start. ndk-build fails when the path has a space. Steps: MANUAL.md.
+
 ## New-profile check (2026-12-22)
 Empty profile -> first boot (about 20 s of device time, builds the music list) -> first setup with a non-default character -> power off ->
 on: no first setup, the character is kept. The power button is ignored while the POPCON start animation runs.

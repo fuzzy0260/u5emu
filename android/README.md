@@ -3,6 +3,8 @@
 `core/`의 C 코드를 그대로 컴파일해서 쓰는 앱입니다. 외부 라이브러리는 없습니다. Android 11 이상, 64비트 ARM.
 
 ## 설치
+아무것도 없는 상태에서 시작한다면 [MANUAL.md](../MANUAL.md)를 보세요. 아래는 PC에서 `u5app.py`로 쓰던 설정을 폰으로 옮기는 방법입니다.
+
 1. PC에서 `python tools/make_phone_zip.py`를 실행합니다. `data/u5firmware.zip`이 생깁니다(펌웨어 + `profile`의 기기 설정). **펌웨어가 들어 있으니 공유하지 마세요.**
 2. 폰에 `YP-U5` 폴더를 만들고 `U5Data`의 내용(`Music`, `Playlists` ...)을 복사합니다. 다른 폴더를 쓰려면 앱 메뉴에서 바꿉니다.
 3. `u5firmware.zip`과 APK를 폰에 복사하고 APK를 설치합니다.
