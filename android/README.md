@@ -1,4 +1,4 @@
-# YP-U5 안드로이드 앱
+# u5emu (안드로이드)
 
 `core/`의 C 코드를 그대로 컴파일해서 쓰는 앱입니다. 외부 라이브러리는 없습니다. Android 11 이상, 64비트 ARM.
 
@@ -13,7 +13,7 @@
 $env:JAVA_HOME = "E:\Android\jdk-21.0.13.1+2"; $env:ANDROID_HOME = "E:\Android\Sdk"
 E:\Android\gradle-8.9\bin\gradle.bat assembleDebug
 ```
-NDK 28.2.13676358이 필요합니다. 결과: `app/build/outputs/apk/debug/app-debug.apk`
+버전은 저장소 맨 위의 `VERSION` 파일에서 가져옵니다. NDK 28.2.13676358이 필요합니다. 결과: `app/build/outputs/apk/debug/app-debug.apk`
 
 ## 화면
 - 오른쪽 위의 **가로/세로 전환** 버튼으로 바꿉니다. 고른 방향은 다음에 켤 때도 유지되고, 폰의 자동 회전 설정과는 상관없습니다.

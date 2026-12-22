@@ -24,3 +24,8 @@ __pycache__/
 
 # C core build output
 core/build/
+
+# Windows player: build output, and the folder with the program, firmware and state
+win/build/
+win/u5emu/
+dist/

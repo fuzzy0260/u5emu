@@ -633,6 +633,15 @@ A host folder shown as the FAT32 data drive, instead of u5data.vhd. Portable C (
 - Android app: the power key switches on only when held 1.5 s; the phone's screen stays on while the player's display is lit
   (2 s grace). Both displays draw through `Dots.java`. Checked on the S23 Ultra: 0.5 and 1.1 s do nothing, 1.8 s switches on.
 
+## Windows program (win/, 2026-12-23)
+- `player.cpp` = the loop of u5jni.c with waveOut/waveIn; `main.cpp` = a layered window (UpdateLayeredWindow, per-pixel alpha) drawn from
+  design/assets, which `gen.py` turns into resources. Portable: firmware, state and ini are next to the exe. One instance per folder (mutex).
+- Snapping is done by moving the window ourselves while dragging (16 px at 96 dpi, the player's outline and not its shadow, work area and screen).
+- Dot grid at small sizes: a black gap does not fit, so from 1.5 px per dot half of it is dimmed to 45 %, at 3 px a third to 30 %; from 4 px as on the phone.
+- Checked by window messages on a copy: boot, play, all sizes, corners, on top, menu, minimise, power off, 0.6 s / 1.8 s power press, remembered
+  place, second start. Playing takes about 40 % of one core, switched off about 0. Not checked: sound by ear, other DPI, two screens, microphone.
+- `VERSION` holds the version of both programs; `build_all.bat` builds both into dist/. The APK keeps the PC's debug key, so it installs over the old one.
+
 ## New-profile check (2026-12-22)
 Empty profile -> first boot (about 20 s of device time, builds the music list) -> first setup with a non-default character -> power off ->
 on: no first setup, the character is kept. The power button is ignored while the POPCON start animation runs.

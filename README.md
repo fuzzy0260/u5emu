@@ -7,6 +7,14 @@
 > 펌웨어(.ROM/.sb)와 개인 데이터는 이 저장소에 들어 있지 않습니다. 직접 가진 기기와
 > 업데이트 파일로만 실행할 수 있습니다. 자세한 분석 기록은 [NOTES.md](NOTES.md)에 있습니다.
 
+## u5emu: Windows, 안드로이드 프로그램
+
+평소에 쓰는 프로그램입니다. 버전은 `VERSION` 파일 하나로 같이 관리합니다.
+
+- Windows: [win/README.md](win/README.md), 안드로이드: [android/README.md](android/README.md)
+- 둘 다 빌드: `build_all.bat` → `dist\u5emu-<버전>.exe`, `dist\u5emu-<버전>.apk`
+- 업데이트: exe는 `win\u5emu\u5emu.exe`에 덮어쓰고(설정은 그대로), APK는 폰에 복사해 그대로 설치합니다(설정 유지).
+
 ## 현재 상태
 
 | 항목 | 상태 |
