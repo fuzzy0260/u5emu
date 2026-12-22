@@ -572,7 +572,7 @@ with correlation 1.0. The file streaming path (0x12899E) does honour the header.
 mistake it for a button fault.
 
 ## Still to do
-Android host port (later). Optional: a desktop notice on track change (the data is there, `Device.track`).
+Android app: first run on a phone (see below). Optional: a desktop notice on track change (the data is there, `Device.track`).
 
 ## DAC volume (2026-12-22, C core)
 - The firmware sets two registers: DACVOLUME 0x80048030 (0xFF = 0 dB, 0.5 dB steps, mute bits 8 right / 24 left) and HPVOL 0x80048050
@@ -605,6 +605,17 @@ A host folder shown as the FAT32 data drive, instead of u5data.vhd. Portable C (
   properly"; with the bit cleared it checks the disks and rebuilds the list, and keeps the settings. Cleared only when the folder changed.
 - Checked: 715 files with long Korean names against an independent FAT reader, the real folder (276 items), rename/swap/half-written files,
   resume, add/remove songs, recording into the folder, 16 GB drive, back to the VHD.
+
+## Android app (android/, core/u5session.c, 2026-12-22)
+- `core/u5session.c` = tools/u5app.py's device logic in portable C (power, resume, folder, buttons, saved state), plus u5plat.c for the file
+  calls (POSIX and Windows). One state file: registers, changed drive pages, folder drive, snapshot, checksum; replaced as a whole.
+- `android/app/src/main/cpp/u5jni.c`: emulator thread, pacing by the wall clock with +-0.5 % from the sound buffer, AAudio in and out.
+  Java: `PlayerService` (foreground service, MediaSession, audio focus), `MainActivity` (display, buttons, setup). ndk-build, no libraries.
+- `tools/make_phone_zip.py` packs the firmware with the profile's drive changes applied.
+- Speed on the PC while playing: 3 to 4 x real time on one core (idle 45 x). Building the list of 248 songs: 36 s of device time, about 1 x.
+- Tested on the PC through the same session code (setup, play, resume, power, recording, new songs, damaged state, the real zip).
+  **Not yet run on a phone**: the JNI layer, AAudio, permissions, notification and media buttons are only compiled.
+- sdkmanager's .bat splits `ndk;28...` at the semicolon and still exits 0; `android.exe sdk install ndk/28.2.13676358` works.
 
 ## New-profile check (2026-12-22)
 Empty profile -> first boot (about 20 s of device time, builds the music list) -> first setup with a non-default character -> power off ->

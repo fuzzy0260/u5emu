@@ -1,0 +1,23 @@
+plugins { id "com.android.application" }
+
+android {
+    namespace "kr.pe.podo.u5emu"
+    compileSdk 35
+    ndkVersion "28.2.13676358"
+
+    defaultConfig {
+        applicationId "kr.pe.podo.u5emu"
+        minSdk 30
+        targetSdk 35
+        versionCode 1
+        versionName "0.1"
+        ndk { abiFilters "arm64-v8a" }
+        // the emulator must be fast in every build type
+        externalNativeBuild { ndkBuild { arguments "APP_OPTIM=release", "APP_PLATFORM=android-30" } }
+    }
+    externalNativeBuild { ndkBuild { path "src/main/cpp/Android.mk" } }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
