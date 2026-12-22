@@ -3,6 +3,8 @@ so the first run walks through the player's own first-time setup, and everything
 (settings, name, play queue, music database) is kept in a profile folder for the next run.
 
   python u5app.py [--profile DIR] [--quiet]   default profile: emu/profile  (or the U5_PROFILE variable)
+  --music DIR   use this folder of the PC as the player's drive (Music, Playlists, Recorded Files...); remembered in
+                the profile. --music vhd goes back to emu/data/u5data.vhd. Also in the menu: File > Music folder.
   The emulator and firmware log is printed to this console; --quiet turns it off.
 
 Keys:  arrows = up/down/left/right    Enter or Space = OK    Esc or Backspace = back
@@ -15,24 +17,30 @@ player changed (drive<N>.ovl) and a snapshot (resume.csnap): on the next start t
 where you left it, like a suspended device. It is saved every minute and on quit. Switching the player off
 with its power button makes the firmware save its own settings; the clock and the battery-backed registers go
 to power.json, resume.csnap is removed, and the next start is a normal power-on.
+With a music folder, files are read from the folder itself; recordings, playlists and deletions made on the player are
+put into it (deleted files are moved to <profile>/trash). Files added on the PC appear after the player is switched off
+and on; if they changed while the program was closed, that is done automatically at the next start.
 Recording uses the PC's default microphone, opened only while the player records.
 """
 import os, sys, json, time, threading, collections
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE); sys.path.insert(0, os.path.join(HERE, '..', 'core'))
 import tkinter as tk
-from tkinter import messagebox
+from tkinter import messagebox, filedialog
 from PIL import ImageTk
 import u5gui, u5c, panel
+from u5folder import Folder
 
 AUTOSAVE_S = 60.0
 OFF = b'POWER OFF'; RESET = b'RESET'
 BLANK = bytes(panel.FRAME)
+CLEAN_OFF = 1 << 28            # RTC persistent register 1: the player was switched off properly
 
 
 class Device(threading.Thread):
     """The player: owns the C machine on its own thread, paced to the wall clock."""
-    def __init__(self, profile, audio, log=False):
+    def __init__(self, profile, audio, log=False, music=False):
+        """music: folder to use as the player's drive, None = the VHD, False = as before"""
         super().__init__(daemon=True)
         self.profile, self.audio, self.log = profile, audio, log
         self.panel = u5gui.LivePanel(); self.m = None
@@ -40,14 +48,20 @@ class Device(threading.Thread):
         self.stop = False; self.frame = None; self.ratio = 1.0; self.halt = None
         self.saved_at = None; self.booting = True; self.off = False; self.ignore = None; self.cycle = None
         self.mic = u5gui.Mic(); self.track = None; self.next_track = 0.0
+        self.folder = None; self.note = ''; self.music = None
+        try:
+            with open(self._path(self.SETTINGS), encoding='utf-8') as f: self.music = json.load(f).get('music')
+        except (OSError, ValueError, AttributeError): pass
+        self.want = self.music if music is False else music and os.path.abspath(music)
         self._power_on(resume=True)
 
     # called from the GUI thread, applied by the device thread between steps
     def button(self, name, down): self.cmds.append(('btn', name, down))
     def restart(self): self.cmds.append(('restart',))
     def factory_reset(self): self.cmds.append(('reset',))
+    def set_music(self, path): self.cmds.append(('music', path))
 
-    RESUME = 'resume.csnap'; POWER = 'power.json'
+    RESUME = 'resume.csnap'; POWER = 'power.json'; SETTINGS = 'settings.json'; DISK = 'folder.disk'
 
     def _path(self, name): return os.path.join(self.profile, name)
 
@@ -59,14 +73,14 @@ class Device(threading.Thread):
         for n in os.listdir(self.profile) if os.path.isdir(self.profile) else []:
             if n.endswith('.tmp') or (reset and (n.endswith('.ovl') or n in (self.RESUME, self.POWER))) or (not resume and n == self.RESUME):
                 os.remove(self._path(n))
-        self.m = u5c.Machine(panel_obj=self.panel, echo=self.log, verbose=self.log)
-        self.m.load_overlays(self.profile)
-        resumed = False
-        if resume and os.path.exists(self._path(self.RESUME)):
+        snap = resume and os.path.exists(self._path(self.RESUME))
+        stale = self._open_music(cold=not snap)
+        self.m = self._machine(); resumed = False
+        if snap:
             try: self.m.load(self._path(self.RESUME)); resumed = True
             except Exception as e:
                 print('resume failed, cold boot instead:', e, file=sys.stderr)
-                self.m.close(); self.m = u5c.Machine(panel_obj=self.panel, echo=self.log, verbose=self.log); self.m.load_overlays(self.profile)
+                self.m.close(); stale = self._open_music(cold=True); self.m = self._machine()
         self.halt = None; self.off = False; self.cycle = None; self.pressed = False; self.resumed = resumed
         if not resumed:
             self._load_power()
@@ -76,7 +90,63 @@ class Device(threading.Thread):
         elif self.frame is None: self.frame = BLANK
         self.held = []; self.rel = []; self.down_t = {}; self.booting = not resumed; self.audio.flush()
         self.wall0 = time.perf_counter(); self.virt0 = self.m.t
-        self.last = [self.wall0, self.m.t]; self.next_save = self.wall0 + AUTOSAVE_S
+        self.last = [self.wall0, self.m.t]; self.next_save = self.wall0 + AUTOSAVE_S; self.written = [0, self.wall0, False]
+        if resumed and stale: self._cycle()              # the music changed: let the firmware save its settings, then start afresh
+
+    def _machine(self):
+        m = u5c.Machine(panel_obj=self.panel, echo=self.log, verbose=self.log, folder=self.folder); m.load_overlays(self.profile); return m
+
+    def _cycle(self):
+        """Hold the power button as a user would, then switch on again."""
+        self.held = ['power']; self.rel = [(self.m.t + int(3.5 * u5c.TPS), 'power')]
+        self.cycle = self.m.t + 12 * u5c.TPS; self.m.button('power')
+
+    # ---- the PC folder used as the player's drive
+    def _open_music(self, cold):
+        """Open the drive. cold: the player starts afresh, so take over a new choice of folder and all changes in it.
+        Otherwise the drive must stay as the snapshot knows it: returns True when it is out of date."""
+        self.note = ''; self.rescan = False
+        if cold and self.want != self.music:
+            self.rescan = True; self._forget_disk(); self.music = self.want
+            tmp = self._path(self.SETTINGS + '.tmp')
+            with open(tmp, 'w', encoding='utf-8') as f: json.dump({'music': self.music}, f, ensure_ascii=False)
+            os.replace(tmp, self._path(self.SETTINGS))
+        if self.folder and not (cold and self.music): self.folder.close(); self.folder = None
+        if not self.music: return self.want != self.music
+        if not os.path.isdir(self.music):                  # a removed USB disk, say: keep the player's own data, show an empty drive
+            if self.folder: self.folder.close()
+            self.folder = Folder(u5c.DLL, self.music, self._path('trash')); self.note = 'music folder not found'; return not cold
+        if not self.folder:
+            state = None
+            try:
+                with open(self._path(self.DISK), 'rb') as f: state = f.read()
+            except OSError: pass
+            self.folder = Folder(u5c.DLL, self.music, self._path('trash'), state, Folder.size_for(self.music))
+        if not cold: return self.want != self.music or self.folder.fresh or self.folder.sync(dry=True) != 0
+        r = self.folder.commit() if not self.folder.fresh else 0
+        n = -1 if r in (-1, -3) else self.folder.sync(); self.rescan |= n != 0
+        if n < 0:        # damaged, wiped or full: build a new drive from the folder
+            self.folder.close(); self.folder = Folder(u5c.DLL, self.music, self._path('trash'), None, Folder.size_for(self.music))
+            if self.folder.sync() < 0: self.note = 'the music folder is too big'
+        self.folder.fresh = False
+        return False
+
+    def _forget_disk(self):
+        if self.folder: self.folder.close(); self.folder = None
+        for n in (self.DISK, 'drive0.ovl'):
+            if os.path.exists(self._path(n)): os.remove(self._path(n))
+
+    def _commit(self):
+        """Put what the player wrote into the folder."""
+        if not self.folder or not os.path.isdir(self.music): return
+        r = self.folder.commit()
+        if r > 0 and self.log: print(f'[folder] {r} change(s) written to {self.music}', flush=True)
+        self.note = {-2: 'cannot write to the music folder', -3: 'the player erased its drive; the music folder was left alone'}.get(r, '')
+
+    def _watch_folder(self, now):
+        n = self.m.writes.get(0, 0); w = self.written
+        if n != w[0]: w[:] = [n, now, True]
+        elif w[2] and now - w[1] > 2: w[2] = False; self._commit()
 
     def _load_power(self):
         """What the battery keeps alive while the player is off: the clock and the RTC's persistent registers."""
@@ -84,6 +154,7 @@ class Device(threading.Thread):
             with open(self._path(self.POWER)) as f: d = json.load(f)
             regs = [int(v) & 0xFFFFFFFF for v in d['persistent']]; rtc = int(d['rtc']) + max(0, int(time.time() - d['host_time']))
         except (OSError, ValueError, KeyError, TypeError): return
+        if self.rescan and len(regs) > 1: regs[1] &= ~CLEAN_OFF        # makes the firmware check its disks and rebuild the music list
         for i, v in enumerate(regs[:6]): self.m.lib.u5m_set_persistent(self.m.m, i, v)
         self.m.lib.u5m_set_rtc(self.m.m, rtc & 0xFFFFFFFF)
 
@@ -122,6 +193,10 @@ class Device(threading.Thread):
     def _save(self):
         """Profile = the sectors the player changed + a snapshot to resume from. Written to .tmp first, then renamed."""
         m = self.m
+        if self.folder and self.note != 'music folder not found':
+            self._commit(); tmp = self._path(self.DISK + '.tmp')
+            with open(tmp, 'wb') as f: f.write(self.folder.state())
+            os.replace(tmp, self._path(self.DISK))
         m.save_overlays(self.profile); self._save_power()
         if not m.halt:
             tmp = self._path(self.RESUME + '.tmp'); m.save(tmp); os.replace(tmp, self._path(self.RESUME))
@@ -157,6 +232,7 @@ class Device(threading.Thread):
             if now >= self.next_save: self._save(); self.next_save = now + AUTOSAVE_S
             if m.t > 8 * TPS: self.booting = False
             self.mic.idle()
+            if self.folder: self._watch_folder(now)
             if now >= self.next_track: self.track = self._track(); self.next_track = now + 0.2
             if m.pcm: self.audio.feed(bytes(m.pcm), m.rate); del m.pcm[:]
             p = self.panel; p.flush()
@@ -187,9 +263,10 @@ class Device(threading.Thread):
                 m.button(self.held[-1] if self.held else None)
             elif c[0] == 'restart':
                 if self.off or self.m.halt: self._power_on()
-                elif not self.cycle:                                   # hold the power button as a user would, then switch on again
-                    self.held = ['power']; self.rel = [(self.m.t + int(3.5 * u5c.TPS), 'power')]
-                    self.cycle = self.m.t + 12 * u5c.TPS; self.m.button('power')
+                elif not self.cycle: self._cycle()
+            elif c[0] == 'music':
+                self.want = c[1] and os.path.abspath(c[1])
+                if not (self.off or self.m.halt or self.cycle): self._cycle()           # otherwise taken over at the next switch-on
             elif c[0] == 'reset': self._power_on(reset=True)
 
     def shutdown(self):
@@ -199,6 +276,7 @@ class Device(threading.Thread):
         if self.m:
             if not self.off: self._save()
             self.mic.close(); self.m.close(); self.m = None
+            if self.folder: self.folder.close(); self.folder = None
 
 
 class App:
@@ -208,6 +286,7 @@ class App:
         self.head = 'YP-U5'; root.title(self.head); root.configure(bg='#202020'); root.resizable(False, False)
         menu = tk.Menu(root); fm = tk.Menu(menu, tearoff=0)
         fm.add_command(label='Power cycle (off, then on)', command=dev.restart)
+        fm.add_command(label='Music folder...', command=self.pick_music)
         fm.add_command(label='Factory reset...', command=self.factory_reset)
         fm.add_separator(); fm.add_command(label='Quit', command=self.close)
         menu.add_cascade(label='File', menu=fm)
@@ -238,6 +317,12 @@ class App:
         root.protocol('WM_DELETE_WINDOW', self.close)
         self.tick()
 
+    def pick_music(self):
+        d = filedialog.askdirectory(title="Folder to use as the player's drive (it holds Music, Playlists, ...)", initialdir=self.dev.music or None, mustexist=True)
+        if d and messagebox.askokcancel('Music folder', f'{d}\n\nThe player will be switched off and on. It will add its own files to this folder '
+                                        '(System, Recorded Files, Playlists). Files deleted on the player are moved to the trash folder of the profile.'):
+            self.dev.set_music(d)
+
     def factory_reset(self):
         if messagebox.askyesno('Factory reset', 'Erase everything the player stored (settings, name, play queue, '
                                'music database) and start from the first-time setup?\n\nYour music files are not touched.'):
@@ -258,6 +343,7 @@ class App:
         else:
             saved = time.strftime('%H:%M:%S', time.localtime(d.saved_at)) if d.saved_at else 'not yet'
             s = f'speed {d.ratio * 100:3.0f}%   audio {self.audio.rate or "-"} Hz   profile saved {saved}'
+        if d.note: s += '   ' + d.note
         if self.audio.error: s += '   ' + self.audio.error
         self.status.config(text=s)
         t = d.track; head = 'YP-U5'; song = ''
@@ -276,9 +362,14 @@ class App:
 def main():
     profile = os.environ.get('U5_PROFILE') or os.path.join(HERE, '..', 'profile')
     if '--profile' in sys.argv: profile = sys.argv[sys.argv.index('--profile') + 1]
+    music = False
+    if '--music' in sys.argv:
+        music = sys.argv[sys.argv.index('--music') + 1]
+        if music.lower() == 'vhd': music = None
+        elif not os.path.isdir(music): raise SystemExit(f'no such folder: {music}')
     profile = os.path.abspath(profile); os.makedirs(profile, exist_ok=True)
     if not os.path.exists(u5c.DLL): raise SystemExit(f'C core not built: {u5c.DLL}  (run core\\build.bat)')
-    audio = u5gui.Audio(); dev = Device(profile, audio, log='--quiet' not in sys.argv)
+    audio = u5gui.Audio(); dev = Device(profile, audio, log='--quiet' not in sys.argv, music=music)
     root = tk.Tk(); App(root, dev, audio); dev.start(); root.mainloop()
 
 

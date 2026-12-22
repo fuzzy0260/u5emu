@@ -593,6 +593,19 @@ only reads memory and drive 0, so the Android host can use it as is. Addresses a
   Latin-1 with high bytes are really CP949 in Korean files: `local_text` flags them and the host converts.
 - Checked on 17 tracks against ffmpeg (length, rate, tags; two CP949 files where ffmpeg shows mojibake are right here).
 
+## Folder drive (core/u5folder.c, 2026-12-22)
+A host folder shown as the FAT32 data drive, instead of u5data.vhd. Portable C (host callbacks for file access), for the PC and Android.
+- FAT and directories are in memory; file contents are read from the host file on demand; what the player writes stays in memory until
+  `u5f_commit` puts it into the folder (new file, changed file through a temporary file, rename, delete -> the host's trash).
+- The second FAT must be real storage: the firmware's Checkdisk builds its map of used clusters there. Showing a copy of the first one
+  made Checkdisk throw every file away. Because of that `u5f_commit` refuses (-3) to delete more than 5 files and a quarter of the folder.
+- The drive must not change under a running player. `u5app.py` compares folder and drive at start (`sync(dry)`); if they differ and
+  there is a snapshot, it resumes, holds the power button (the firmware saves its settings), takes the changes over and switches on.
+- Music list: after a proper power-off the firmware does not look for new files. RTC persistent register 1 bit 28 = "switched off
+  properly"; with the bit cleared it checks the disks and rebuilds the list, and keeps the settings. Cleared only when the folder changed.
+- Checked: 715 files with long Korean names against an independent FAT reader, the real folder (276 items), rename/swap/half-written files,
+  resume, add/remove songs, recording into the folder, 16 GB drive, back to the VHD.
+
 ## New-profile check (2026-12-22)
 Empty profile -> first boot (about 20 s of device time, builds the music list) -> first setup with a non-default character -> power off ->
 on: no first setup, the character is kept. The power button is ignored while the POPCON start animation runs.

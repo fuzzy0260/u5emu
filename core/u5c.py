@@ -61,7 +61,8 @@ class Backing:
 
 
 class Machine:
-    def __init__(self, echo=False, verbose=True, panel_obj=None):
+    def __init__(self, echo=False, verbose=True, panel_obj=None, folder=None):
+        """folder: a u5folder.Folder to use as the data drive instead of emu/data/u5data.vhd"""
         self.lib = L = C.CDLL(DLL)
         L.u5m_new.restype = C.c_void_p; L.u5m_new.argtypes = [C.POINTER(Host)]
         L.u5m_free.argtypes = [C.c_void_p]
@@ -87,9 +88,9 @@ class Machine:
         L.u5m_load.argtypes = [C.c_void_p, C.c_char_p, C.c_uint64]
         self.echo = echo; self.log = []; self.pcm = bytearray(); self.rate = 44100; self.writes = {}
         self.panel = panel_obj if panel_obj is not None else panel.Recorder()
-        vhd = os.path.join(DATA, 'u5data.vhd')
+        vhd = os.path.join(DATA, 'u5data.vhd'); self.folder = folder
         self.drives = [
-            (0, 0, 0x0A, Backing(512, vhd, size=os.path.getsize(vhd) - 512)),      # VHD fixed footer excluded
+            (0, 0, 0x0A, Backing(512, None, folder.nsect * 512) if folder else Backing(512, vhd, size=os.path.getsize(vhd) - 512)),      # VHD fixed footer excluded
             (1, 2, 0x0B, Backing(512, os.path.join(DATA, 'hidden_0B.bin'), 32 * MB)),
             (2, 2, 0x0C, Backing(512, os.path.join(DATA, 'hidden_0C.bin'), 64 * MB)),
             (3, 1, 0x50, Backing(2048, os.path.join(DATA, 'sys_50.bin'), 16 * MB)),
@@ -108,9 +109,11 @@ class Machine:
         if self.echo: print(f'[{t / TPS:7.3f}s] {s}', flush=True)
 
     def _rd(self, ud, d, sec, buf):
+        if d == 0 and self.folder: return self.folder.read(sec, buf)
         b = self.drives[d][3].read(sec); C.memmove(buf, b, len(b)); return 0
 
     def _wr(self, ud, d, sec, buf):
+        if d == 0 and self.folder: self.writes[0] = self.writes.get(0, 0) + 1; return self.folder.write(sec, buf)
         bk = self.drives[d][3]; bk.overlay[sec] = C.string_at(buf, bk.sector)
         self.writes[d] = self.writes.get(d, 0) + 1; return 0
 
@@ -159,6 +162,7 @@ class Machine:
     def load_overlays(self, d):
         import struct
         for slot, (_, _, _, b) in enumerate(self.drives):
+            if slot == 0 and self.folder: continue
             p = os.path.join(d, f'drive{slot}.ovl')
             if not os.path.exists(p): continue
             data = open(p, 'rb').read()
@@ -175,6 +179,7 @@ class Machine:
         import struct
         os.makedirs(d, exist_ok=True)
         for slot, (_, _, _, b) in enumerate(self.drives):
+            if slot == 0 and self.folder: continue
             p = os.path.join(d, f'drive{slot}.ovl')
             if not b.overlay:
                 if os.path.exists(p): os.remove(p)
