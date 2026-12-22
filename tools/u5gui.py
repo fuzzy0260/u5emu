@@ -3,7 +3,7 @@
   python u5gui.py [snapshot]          default snapshot: data/nowplaying.snap (the player screen)
 
 Keys:  arrows = up/down/left/right    Enter or Space = OK    Esc or Backspace = back
-       M or Tab = "..."/record        F5 = save a snapshot (data/gui_save.snap)
+       M or Tab = "..."/record        P = power/lock        F5 = save a snapshot (data/gui_save.snap)
 Hold a key to hold the button (a long press is a different command from a tap).
 The on-screen buttons work the same way with the mouse.
 
@@ -27,7 +27,7 @@ INSNS_PER_SEC = U.INSNS_PER_SEC if U else 100_000_000
 CHUNK = INSNS_PER_SEC // 100                      # 10 ms of virtual time per step
 KEYS = {'Up': 'up', 'Down': 'down', 'Left': 'left', 'Right': 'right',
         'Return': 'ok', 'space': 'ok', 'Escape': 'back', 'BackSpace': 'back',
-        'm': 'more', 'M': 'more', 'Tab': 'more'}
+        'm': 'more', 'M': 'more', 'Tab': 'more', 'p': 'power', 'P': 'power'}
 MIN_HOLD_S = 0.09          # a button is held at least this long (virtual time); the firmware samples about every 40 ms
 SAVE = os.path.join(HERE, '..', 'data', 'gui_save.snap')
 SAVE_C = os.path.join(HERE, '..', 'data', 'gui_save.csnap')      # F5 with the C core
@@ -89,6 +89,37 @@ class Audio:
             try: self.stream.stop(); self.stream.close()
             except Exception: pass
             self.stream = None
+
+
+class Mic:
+    """The player's built-in microphone = the PC's default input. It is opened only while the player records
+    (the firmware runs its ADC) and closed about a second after that. Without an input device: silence."""
+    def __init__(self):
+        self.stream = None; self.buf = bytearray(); self.lock = threading.Lock(); self.last = 0; self.error = None; self.rate = 0
+    def read(self, frames, rate):
+        self.last = time.perf_counter(); rate = int(round(rate / 25.0)) * 25
+        if self.error: return None
+        if self.stream is None or rate != self.rate:
+            self.close(); self.rate = rate
+            try:
+                import sounddevice as sd
+                self.stream = sd.RawInputStream(samplerate=rate, channels=1, dtype='int16', callback=self._cb); self.stream.start()
+            except Exception as e: self.error = f'no microphone: {e}'; self.stream = None; return None
+        with self.lock:
+            b = bytes(self.buf[:frames * 2]); del self.buf[:frames * 2]
+        return np.repeat(np.frombuffer(b, '<i2')[:, None], 2, axis=1).tobytes()
+    def _cb(self, data, frames, t, status):
+        with self.lock:
+            self.buf += bytes(data)
+            if len(self.buf) > self.rate: del self.buf[:len(self.buf) - self.rate // 2]      # never more than 0.5 s behind
+    def idle(self):
+        if (self.stream or self.error) and time.perf_counter() - self.last > 1.0: self.close(); self.error = None
+    def close(self):
+        if self.stream:
+            try: self.stream.stop(); self.stream.close()
+            except Exception: pass
+        self.stream = None
+        with self.lock: self.buf.clear()
 
 
 class Emulator(threading.Thread):
@@ -214,7 +245,7 @@ class App:
             return b
         btn('...', 'more', 0, 0); btn('▲', 'up', 0, 1); btn('Back', 'back', 0, 2)
         btn('◀', 'left', 1, 0); btn('OK', 'ok', 1, 1); btn('▶', 'right', 1, 2)
-        btn('▼', 'down', 2, 1)
+        btn('Power', 'power', 2, 0); btn('▼', 'down', 2, 1)
         bar = tk.Frame(root, bg='#202020'); bar.pack(fill='x', padx=10, pady=(2, 8))
         tk.Label(bar, text='Volume', bg='#202020', fg='#bbb').pack(side='left')
         self.vol = tk.Scale(bar, from_=0, to=100, orient='horizontal', length=140, bg='#202020', fg='#bbb',

@@ -29,14 +29,16 @@
 #define IRQ_ECC8      21
 #define IRQ_TIMER0    28
 #define IRQ_DAC_DMA   5
+#define IRQ_ADC_DMA   7
 #define IRQ_LCDIF_DMA 45
 #define IRQ_DCP       54
 #define IRQ_LRADC_BTN 43
 
 enum { D_ICOLL, D_APBH, D_ECC8, D_GPMI, D_LCDIF, D_TIMROT, D_DUART, D_RTC, D_DIGCTL, D_POWER,
-       D_PWM, D_DCP, D_CLKCTRL, D_I2C, D_LRADC, D_APBX, D_AUDIO, NDEV };
+       D_PWM, D_DCP, D_CLKCTRL, D_I2C, D_LRADC, D_APBX, D_AUDIO, D_AUDIN, NDEV };
+#define NDEV_V1 D_AUDIN                                /* devices in a version 1 snapshot */
 
-enum { EV_TICK, EV_TIM, EV_APBH_DONE, EV_DAC_WAIT, EV_DAC_END, EV_ECC_DONE, EV_DCP_DONE, EV_LRADC, EV_BTN };
+enum { EV_TICK, EV_TIM, EV_APBH_DONE, EV_DAC_WAIT, EV_DAC_END, EV_ECC_DONE, EV_DCP_DONE, EV_LRADC, EV_BTN, EV_ADC_WAIT, EV_ADC_END };
 
 typedef struct { uint64_t when; uint32_t seq; int type; uint32_t p[4]; } u5ev;
 
@@ -53,6 +55,8 @@ typedef struct {
     uint8_t prog[NAND_FULL]; int has_prog; uint32_t prog_row, col;
 } u5nand;
 
+#define SRC_TAPS  16
+#define SRC_SLOTS 8
 typedef struct { uint32_t tag, type, sector, nsect; } u5drive;
 
 struct u5m {
@@ -87,6 +91,8 @@ struct u5m {
     uint32_t media_table, drive_table, drive_count, drive_objs[6];
     uint32_t media_api, drive_api;
     uint32_t stat_aborts;
+    struct { uint32_t ctx; double frac; int16_t hist[SRC_TAPS][2]; } src[SRC_SLOTS]; uint32_t src_next;   /* sample-rate converters */
+    uint32_t psw_level; int apbx_adc_busy; uint32_t apbx_adc_gen;
 };
 
 #define R(m, d, off)   ((m)->r[d][(off) >> 2])

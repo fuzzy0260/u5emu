@@ -249,8 +249,8 @@ i.MX23 기준 추정 역할. STMP3770은 일부 다를 수 있음 — 추후 레
 - 막혀 있던 이유: 0xEB750이 HW_LRADC_STATUS[16+ch](채널 존재) 확인 → 0이면 F0117001로 포기. LRADC 모델에서 STATUS[23:16]=0xFF.
 - ISR 0x1DDCC (IRQ 43): ch6 = 기준, 비율 = ch0*4096/ch6, 디바운스 0x1DD80(차이 ≤0x78), 단계 조회 0x1DE5E: 임계값 [0,155,653,1306,1977,2683,3321,3799], 단계 7 = 안 눌림. 변화 시 메시지 0x40315, 값 = (ch<<24) | (1<<단계).
 - LRADC 모델(u5machine.LRADC): CTRL0 SCHEDULE은 즉시 완료(CTRL1 IRQ 비트), DELAY KICK 후 10ms마다 IRQ 43, `press(step, at, hold)`.
-- 대응 (화면으로 확인): 3=위, 4=아래, 2=왼쪽, 1=오른쪽, 5=OK(재생), 6=뒤로(곡 목록), 0=…/녹음(남은 키, 반응 미확인).
-- 전원/잠금은 사다리에 없음 → POWER PSWITCH 쪽일 것(미구현).
+- 대응 (화면으로 확인): 3=위, 4=아래, 2=왼쪽, 1=오른쪽, 5=OK(재생), 6=뒤로(곡 목록). 0단계는 쓰는 키가 없음 (정정: …/녹음은 사다리가 아니라 PSWITCH 레벨 3).
+- 전원/잠금은 사다리에 없음 → HW_POWER_STS PSWITCH(비트 19:18): 레벨 1 = 전원, 레벨 3 = …/녹음 (문서 끝 "Power and record buttons" 절).
 
 **스냅샷 (snapshot.py)**: CPU 컨텍스트(pickle 가능) + 메모리 + 장치 상태 + 이벤트(바운드 메서드/partial만) + 드라이브 overlay. 부팅 4분 → 재개 수 초. DMA 완료 클로저를 메서드+partial로 바꿈.
 - data/menu.snap(첫 설정 화면), player.snap(AUI 안내), nowplaying.snap(재생 화면). (Phase 5-3에서 menu.snap·nowplaying.snap만 새로 만들어 둠)
@@ -343,7 +343,7 @@ DACSRR로 Fs 계산(6MHz*BASEMULT/(8*(HOLD+1)*(INT+FRAC/8196))). 재생된 PCM�
   디코더가 파일을 실시간의 약 1.3배로 읽음(5초에 약 155 KiB, 192 kbps면 117 KiB).
 - 다음: #33/#34 계약을 확정해 선형 보간(또는 더 나은) 리샘플러로 구현.
 
-**Phase 6-2 (2026-12-13) — 속도·음높이 수정: DAC를 곡의 샘플레이트로 구동 (SRC 우회)**
+**Phase 6-2 (2026-12-13) — 속도·음높이 수정: DAC를 곡의 샘플레이트로 구동 (SRC 우회)** (Python 쪽만 해당. C 코어는 #33/#34를 구현했고 우회는 제거됨)
 - 증상(사용자): 소리가 살짝 느리고 음높이가 낮음. 원인: 변환기가 빈 함수라 펌웨어가 48 kHz 디코더 출력을 변환 없이
   복사(0x100624 경로)해 DAC 링에 넣고, DAC는 44.1 kHz로 소비 → 44.1/48 = 0.919배(약 -1.4반음).
 - 수정(`AUDIOOUT.stream_rate`): ROM #34가 스텁으로 호출되는 동안 DAC 소비 속도를 곡 스트림 설명자의 샘플레이트로 맞춤.
@@ -490,10 +490,10 @@ DACSRR로 Fs 계산(6MHz*BASEMULT/(8*(HOLD+1)*(INT+FRAC/8196))). 재생된 PCM�
 `resume.csnap`; File > Power cycle cold-boots, Factory reset wipes the profile. Autosave every 60 s and on quit.
 The profile holds firmware memory and the user's drive contents, so it is git-ignored.
 
-Known limit: a *cold* boot on top of a saved overlay still shows the first-run character screen, so settings survive
-only through the resume snapshot. Cause not found: the boot logs "Device certificate is improper" (it looks for
+(Resolved, see "Power and record buttons": settings are written at power-off.) Earlier limit: a *cold* boot on top of a saved
+overlay showed the first-run character screen. The boot logs "Device certificate is improper" (it looks for
 `c:/devcert.dat`, a per-device WMDRM certificate we do not have; do not forge it), but the drive is not wiped and the
-setup flag is still not restored. Power key (PSWITCH) is not modelled; settings may be written at power-off.
+setup flag was not restored, because the player had never been switched off properly.
 
 **ROM export #28 = software volume mixer.** Volume 8 and below is split into a -84 dB master plus a software gain,
 and the firmware calls `#28(nch, frames, table, dst)`; the table holds `{u32 src, i16 gain, pad}` x nch (8 bytes each),
@@ -538,60 +538,40 @@ too, and tracing which code writes the displayed seconds.
   have (probably part of the AUI/system files). Useful as a "the button was seen" marker.
 - `u5app.py` prints the emulator and firmware log to the console; `--quiet` turns it off.
 
-## Open: AUI beeps silent, 44.1 kHz not switching after AUI was installed (analysis only, nothing changed yet)
-Reported by the user after copying the AUI files: (1) the key beeps are not heard, (2) on 44.1 kHz tracks "it does not change"
-(most likely the output rate / pitch does not return to 44.1 kHz; to be confirmed which thing does not change).
+## Power and record buttons, sample-rate converter, key beeps (2026-12-22, C core)
 
-Facts gathered (no code was changed):
-- The AUI set is in `U5\AUI(Audio User Interface) File\*.wav`. The key beeps (01_Main_menu_move ... 10_REW, 15/16_REC_Start)
-  are **22.05 kHz, mono, 16-bit**; the spoken time files (english_5min ...) are 22.05 kHz mono; DePerc_PowerOn/Off are
-  44.1 kHz stereo (5 s). The player outputs 44.1/48 kHz stereo, so a beep has to be rate-converted and mixed into the
-  music stream.
-- `U5Data` itself has no AUI folder (only Datacasts, Music, My Pack, Playlists, Recorded Files, System with
-  History.log, NED_LIC.SYS, NED_SID.SYS, SYSTEM.VER). The VHD was rebuilt at 21:44:52 and the profile's overlay and
-  resume snapshot were written afterwards (21:49:49). Where the firmware looks for the AUI files is not known yet.
-- Before AUI every registered key press logged `cmp_beep_ReadFile: ERROR` (the firmware tried to read a beep file).
+**Buttons.** Power and "..." are not on the LRADC ladder; they are HW_POWER_STS PSWITCH (bits 19:18): level 1 = power
+(`u5m_button` step 8), level 3 = "..."/record (step 10). Power tap = lock/unlock (every length from 50 to 1500 ms tested),
+hold about 3 s = off. "..." tap = the function chosen in the player's settings, hold = record; while recording OK = pause /
+continue, hold "..." = stop and save ("Not Recorded! Record more than 3 sec." when too short).
 
-Hypotheses, most likely first:
-1. **The beep needs the ROM sample-rate converter, which we do not emulate.** ROM exports #33/#34 (SRC) are unknown ->
-   return 0, and #28 (mixer) only handles the cases seen so far. A 22.05 kHz mono beep converted by a no-op SRC is silence
-   or garbage, so it is never heard. Same root cause as the 48 kHz bypass.
-2. **Our 48 kHz SRC bypass in `audio_stream_rate` (core/u5dev.c) misfires once any beep exists.** It switches to the
-   stream descriptor rate (word 0x356FC/0x35700) as soon as `rom_calls[34] != 0`. After the first beep (which calls #34)
-   that flag stays set for good, and the descriptor is only refreshed when the SRC runs. For a 44.1 kHz track the SRC is
-   skipped, so the descriptor can be stale (22.05 kHz or 48 kHz from the beep or the previous track) and the host gets the
-   wrong rate: wrong pitch/speed on 44.1 kHz tracks, "does not change back". Without AUI no beep ever ran the SRC, so it
-   looked fine.
-3. **The files are not visible to the firmware.** `drive0.ovl` in the profile stores sectors the player changed (FAT,
-   directory). If it was written before the VHD was rebuilt with the AUI files, the stale FAT/directory sectors override
-   the new ones and the files do not exist for the player. The resume snapshot (`resume.csnap`) also carries cached
-   state. Fresh profile (or a power cycle after clearing `drive0.ovl`) is the check.
-4. **Wrong place or name.** The firmware may want the beeps in a specific folder or as a single packed file / a different
-   name than the PDF set; `U5\Recovery.pdf` (the user's recovery document) and the update tool probably say where the
-   AUI files go. To be read before the next try.
-5. **Beep path is a different audio channel.** The 2/3/4 channel variants of ROM #28 (software mixer, firmware code
-   at 0x1241A4/0x124280) suggest beeps are the extra mixer channels; if the stream is volume-scaled through a path we do
-   not run (see the DAC volume TODO above), the beep could be mixed at zero gain.
+**Power-off** 0xF7F48(arg): "Powering off.", arg 0 waits for PSWITCH = 0 and writes HW_POWER_RESET = 0x3E770001 (halt
+"POWER OFF"); arg 2 resets the chip through HW_CLKCTRL_RESET 0x800400F0 bit 1 (halt "RESET"). It polls the PWM SFTRST bit, which
+must read back as written or the shutdown hangs. The user settings are written here.
 
-Checks to do when work resumes (cheap first): look at `cmp_beep_ReadFile` in the console log with a clean profile (does the
-error vanish? then it is the SRC/mixer, hypothesis 1/2); log `rom_calls[33/34]` and the descriptor at 0x356FC when a 44.1 kHz
-track starts; read Recovery.pdf for the AUI location; implement ROM #33/#34 (rate conversion, including mono->stereo) and then
-remove the 48 kHz bypass.
+**What the battery keeps**: the RTC persistent registers and the clock. `u5app.py` stores them in `power.json` and passes them in
+at the next boot. Field table 0x1A804: 0x20 = reg1 bit 28 clean shutdown (Checkdisk skipped); 0x29 = reg3 time; 0x2A = reg4
+bit 0 -> the player shows a spinner, (probably) tidies the music list and resets itself, so one switch-on can be two boots.
 
-## Planned next work (queued by the user, not started; do it only when asked)
-1. **Power button** (PSWITCH, not modelled yet): power-off must save the user settings. After power-off and power-on again the
-   settings are kept, but the **splash screen passes far too fast** on the next boot - check the boot timing / splash delay
-   path (timers or a tick the firmware waits on) once the power button exists.
-2. **"..."/record button**: has never worked since the beginning. Short press = user function, long press = record. Check the
-   LRADC ladder value for it (button 0) and how the firmware tells short from long press.
-3. **Sample-rate conversion** (ROM #33/#34, incl. 22.05 kHz mono -> stereo), then drop the 48 kHz bypass in `audio_stream_rate`.
-4. **Revive AUI**: the files are copied into the hidden drive at boot (drive2.ovl holds 347 WAV headers), but the beeps are
-   silent; depends on item 3 and on the mixer path (#28). Also check 44.1 kHz tracks after AUI (see the section above).
-5. Others already listed: DAC volume / mute / DAC-off, track-info module for Android media control, Android host port,
-   cold-boot first-run persistence, README update for `u5app.py`.
+**Splash too fast**: the start-up disk checks run far slower than real time and the app then caught up at full speed. It may now
+be at most 50 ms late while booting.
 
-### User observations (2026-12-13, to remember; not investigated)
-- **OOBE (first-run setup) keeps coming back** because the app is closed without a proper power-off sequence, so the settings never
-  get saved. After the player powered itself off once through the **auto power-off timer**, the OOBE did not show up on the next
-  start. So the power-off path itself saves the settings; the power button (item 1 above) should trigger that same path.
-- **The "..." button does nothing at all**, whatever is done to it (short or long press) - matches item 2 above.
+**Recording**: AUDIOIN (0x8004C000) + APBX channel 0 (IRQ 7). The host supplies 16-bit stereo through `audio_in`; `u5gui.Mic` opens
+the PC's default input only while the player records. A 440 Hz test tone was recorded, saved as MP3 and decoded as 440.0 Hz.
+
+**Sample-rate converter**: ROM #33 = `rom_src_free`, #34 = `rom_src_run` (windowed sinc, 16 taps), #29 = two-stream mix. The DAC
+always runs at its own rate; the 48 kHz bypass is gone. Compared with ffmpeg decodes: 48 kHz track 0.9996-0.9999, 44.1 kHz tracks 1.0000
+(three tracks; the first two seconds of one were 0.997-0.9997), constant offset, so no drift.
+The YATTA track in the user's queue is a 48 kHz file; with the ROCK effect on only its timing was checked (constant offset).
+
+**Key beeps**: audible, and sample for sample the right AUI files, but **four times too fast**. Not a converter fault: the loader
+0x128BFA reads the WAV header and then overwrites it with constants (channels = 2 at 0x128C24, rate = 44100 at 0x128C28/0x128C34),
+so everything is played as 44.1 kHz stereo; 345 of the 347 AUI files are 22.05 kHz mono. **Open**: either the real player sounds
+like that too, or it converts the files when it installs them (the hidden drive copy here is unconverted) and we miss that
+step. To settle it, compare with the real player. The file streaming path (0x12899E) does honour the header.
+
+**Auto power-off**: the user's profile has it set to 15 s. A test window that sits idle switches itself off after that; do not
+mistake it for a button fault.
+
+## Still to do
+DAC volume / mute / DAC-off (see TODO above), track-info module for media control, Android host port (later), beep speed (above).

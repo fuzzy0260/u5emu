@@ -1,5 +1,6 @@
 /* u5mach - machine core: memory map, MMIO decode, event queue, boot loader, ROM / drive HLE. */
 #include <stdarg.h>
+#include <math.h>
 #include "u5int.h"
 #include "rom_img.h"
 
@@ -253,13 +254,77 @@ static void rom_mix(u5m *m, uint32_t nch, uint32_t frames, uint32_t tab, uint32_
     free(out);
 }
 
+/* Exports #33 / #34: the sample-rate converter between a decoder ring and the DAC mixer (callers: 0x100C0C).
+ * Ring descriptor: {base, capacity, wrap (0xFFFFFFFF = linear), write index, read index}, in 4-byte stereo frames.
+ *   #33(ring)                             -> free frames
+ *   #34(ctx, src ring, n_in, dst ring, n_out) -> frames produced; advances src.read and dst.write.
+ *     0 makes the caller fall back to a plain copy.
+ * ctx+0x77C holds the rate class, ctx+0x7AC the stream's rate. Classes 0..4 go through an intermediate 40 kHz ring
+ * (ctx+0x5E0); the second step is called with ctx+0x2F0. */
+static uint32_t src_fill(const uint32_t *rb)
+{
+    uint32_t n = rb[3] - rb[4];
+    if (rb[2] != 0xFFFFFFFFu && rb[3] < rb[4]) n += rb[2];
+    return n;
+}
+static uint32_t rom_src_free(u5m *m, uint32_t ring)
+{
+    uint32_t rb[5], n;
+    if (u5i_vread(m, ring, rb, 20)) return 0;
+    n = src_fill(rb);
+    return n < rb[1] ? rb[1] - n : 0;
+}
+static uint32_t rom_src_run(u5m *m, uint32_t ctx, uint32_t srcp, uint32_t dstp, uint32_t n_out)
+{
+    uint32_t s[5], d[5], avail, room, done = 0, fr, rate, k; int slot, j; double step, cut, frac;
+    if (u5i_vread(m, srcp, s, 20) || u5i_vread(m, dstp, d, 20) || !s[2] || !d[2]) return 0;
+    if (dstp == ctx + 0x5E0) step = vr32(m, ctx + 0x7AC) / 40000.0;
+    else if (srcp == ctx + 0x5E0 - 0x2F0) step = 40000.0 / 44100.0;
+    else { rate = vr32(m, ctx + 0x7AC); step = rate / 44100.0; }
+    if (!(step > 0.1 && step < 4.0)) return 0;
+    for (slot = 0; slot < SRC_SLOTS; slot++) if (m->src[slot].ctx == ctx) break;
+    if (slot == SRC_SLOTS) { slot = (int)(m->src_next++ % SRC_SLOTS); memset(&m->src[slot], 0, sizeof m->src[slot]); m->src[slot].ctx = ctx; }
+    avail = src_fill(s); room = d[1] - src_fill(d);
+    if (d[2] == 0xFFFFFFFFu) room = room > 2 ? room - 2 : 0;       /* a linear target has two spare frames */
+    if (n_out > room) n_out = room;
+    cut = step > 1.0 ? 0.95 / step : 0.95; frac = m->src[slot].frac;
+    while (done < n_out) {
+        double l = 0, r = 0, sum = 0;
+        while (frac >= 1.0 && avail) {
+            u5i_vread(m, s[0] + 4 * s[4], &fr, 4);
+            if (++s[4] == s[2]) s[4] = 0;
+            avail--; frac -= 1.0;
+            memmove(m->src[slot].hist[0], m->src[slot].hist[1], sizeof m->src[slot].hist - 4);
+            memcpy(m->src[slot].hist[SRC_TAPS - 1], &fr, 4);
+        }
+        if (frac >= 1.0) break;
+        for (j = 0; j < SRC_TAPS; j++) {                            /* Hann-windowed sinc around the point between the middle taps */
+            double x = j - (SRC_TAPS / 2 - 1) - frac, y = 3.14159265358979 * x, w;
+            w = (fabs(x) < 1e-9 ? cut : sin(y * cut) / y) * (0.5 + 0.5 * cos(y / (SRC_TAPS / 2)));
+            sum += w; l += w * m->src[slot].hist[j][0]; r += w * m->src[slot].hist[j][1];
+        }
+        l = floor(l / sum + 0.5); r = floor(r / sum + 0.5);
+        if (l > 32767) l = 32767; else if (l < -32768) l = -32768;
+        if (r > 32767) r = 32767; else if (r < -32768) r = -32768;
+        k = ((uint32_t)(uint16_t)(int16_t)r << 16) | (uint16_t)(int16_t)l;
+        u5i_vwrite(m, d[0] + 4 * d[3], &k, 4);
+        if (++d[3] == d[2]) d[3] = 0;
+        done++; frac += step;
+    }
+    m->src[slot].frac = frac;
+    vw32(m, srcp + 16, s[4]); vw32(m, dstp + 12, d[3]);
+    return done;
+}
+
 static void rom_call(u5m *m, int i)
 {
     uint32_t r[4], out0 = 0, out1 = 0; int k, has1 = 0;
     for (k = 0; k < 4; k++) r[k] = u5_get_reg(m->cpu, k);
     m->rom_calls[i]++;
-    if (i == 28) {                                          /* software volume: mix r0 streams with Q15 gains */
+    if (i == 28 || i == 29) {                               /* mix r0 streams with Q15 gains (#28: one, #29: two) */
         rom_mix(m, r[0], r[1], r[2], r[3]);
+    } else if (i == 33) { out0 = rom_src_free(m, r[0]);
+    } else if (i == 34) { out0 = rom_src_run(m, r[0], r[1], r[3], vr32(m, u5_get_reg(m->cpu, 13)));
     } else if (i == 27) {                                          /* soft-float double multiply (r1:r0) * (r3:r2) */
         double a, b, p; uint64_t ua = ((uint64_t)r[1] << 32) | r[0], ub = ((uint64_t)r[3] << 32) | r[2], up;
         memcpy(&a, &ua, 8); memcpy(&b, &ub, 8); p = a * b; memcpy(&up, &p, 8);
@@ -460,6 +525,10 @@ void u5m_set_drive(u5m *m, int slot, uint32_t tag, uint32_t type, uint32_t secto
     if (slot + 1 > m->ndrives) m->ndrives = slot + 1;
 }
 void u5m_set_rtc(u5m *m, uint32_t s) { m->rtc_secbase = s; }
+uint32_t u5m_get_rtc(const u5m *m) { return m->rtc_secbase + (uint32_t)(m->t / U5_TICKS_PER_SEC); }
+/* HW_RTC_PERSISTENT0..5: battery-backed, they survive a power-off */
+void u5m_set_persistent(u5m *m, int n, uint32_t v) { if (n >= 0 && n < 6) R(m, D_RTC, 0x60 + 0x10 * n) = v; }
+uint32_t u5m_get_persistent(const u5m *m, int n) { return n >= 0 && n < 6 ? R(m, D_RTC, 0x60 + 0x10 * n) : 0; }
 void u5m_set_verbose(u5m *m, int on) { m->verbose = on; }
 u5cpu *u5m_cpu(u5m *m) { return m->cpu; }
 const char *u5m_halt(const u5m *m) { return m->halted ? m->halt_msg : 0; }
@@ -574,7 +643,8 @@ int u5m_run(u5m *m, uint64_t ticks)
 }
 
 /* ------------------------------------------------------------------ snapshot */
-#define SNAP_MAGIC 0x31435535u            /* "U5C1" */
+#define SNAP_MAGIC1 0x31435535u           /* "U5C1": no AUDIOIN, no power switch */
+#define SNAP_MAGIC 0x32435535u            /* "U5C2" */
 typedef struct { uint8_t *p; size_t n, cap, pos; int loading, err; } u5snap;
 
 static void snap_io(void *ctx, void *p, size_t n)
@@ -613,11 +683,11 @@ static void snap_state(u5m *m, u5snap *S)
     int d, i; uint32_t magic = SNAP_MAGIC, cnt, row; uint8_t blank[NAND_FULL];
     #define F(x) snap_io(S, &(x), sizeof(x))
     magic = SNAP_MAGIC; F(magic);
-    if (S->loading && magic != SNAP_MAGIC) { S->err = 1; return; }
+    if (S->loading && magic != SNAP_MAGIC && magic != SNAP_MAGIC1) { S->err = 1; return; }
     u5_state_io(m->cpu, snap_io, S, S->loading);
     snap_mem(S, m->lo, RAM_LO_SIZE); snap_mem(S, m->dram, DRAM_SIZE); snap_mem(S, m->hivec, HIVEC_SIZE);
     snap_mem(S, m->plain, PLAIN_SIZE); snap_mem(S, m->mmio, MMIO_SIZE);
-    for (d = 0; d < NDEV; d++) snap_mem(S, (uint8_t *)m->r[d], 0x1000 * 4);
+    for (d = 0; d < (magic == SNAP_MAGIC1 ? NDEV_V1 : NDEV); d++) snap_mem(S, (uint8_t *)m->r[d], 0x1000 * 4);
     F(m->t); F(m->ev); F(m->nev); F(m->seq); F(m->pending); F(m->irq_count); F(m->last_irq);
     F(m->tick_on); F(m->wfi_seen); F(m->idle_ticks);
     F(m->poll); F(m->unmodelled_seen); F(m->stat_rd); F(m->stat_wr);
@@ -649,6 +719,7 @@ static void snap_state(u5m *m, u5snap *S)
         F(cnt);
         for (row = 0; row < NAND_PPB * NAND_BLOCKS; row++) if (m->nand.store[row]) { F(row); snap_io(S, m->nand.store[row], NAND_FULL); }
     }
+    if (magic == SNAP_MAGIC) { F(m->src); F(m->src_next); F(m->psw_level); F(m->apbx_adc_busy); F(m->apbx_adc_gen); }
     #undef F
 }
 

@@ -6,7 +6,7 @@ const uint32_t u5d_base[NDEV] = {
     0x80030000u, /* LCDIF  */ 0x80068000u, /* TIMROT */ 0x80070000u, /* DUART  */ 0x8005C000u, /* RTC    */
     0x8001C000u, /* DIGCTL */ 0x80044000u, /* POWER  */ 0x80064000u, /* PWM    */ 0x80028000u, /* DCP    */
     0x80040000u, /* CLKCTRL*/ 0x80058000u, /* I2C    */ 0x80050000u, /* LRADC  */ 0x80024000u, /* APBX   */
-    0x80048000u, /* AUDIOOUT */
+    0x80048000u, /* AUDIOOUT */ 0x8004C000u, /* AUDIOIN */
 };
 
 static uint32_t soft_reset(uint32_t off, uint32_t val)
@@ -37,6 +37,7 @@ int u5d_sct(int d, uint32_t reg)
     case D_LCDIF: return in_list(lcd, 2, reg);
     case D_LRADC: return reg < 0x150;
     case D_AUDIO: return reg < 0x110;
+    case D_AUDIN: return reg < 0x80 && reg != 0x10;
     default: return 0;                                    /* ICOLL, DUART: no aliases */
     }
 }
@@ -207,22 +208,13 @@ static void apbh_run_chain(u5m *m, int n)
 }
 
 /* ------------------------------------------------------------------ AUDIOOUT / APBX */
-static double audio_rate(const u5m *m)
+static double srr_rate(uint32_t v)
 {
-    uint32_t v = R(m, D_AUDIO, 0x20), mult = (v >> 28) & 7, hold = (v >> 24) & 7, si = (v >> 16) & 0x1F, fr = v & 0x1FFF;
+    uint32_t mult = (v >> 28) & 7, hold = (v >> 24) & 7, si = (v >> 16) & 0x1F, fr = v & 0x1FFF;
     if (!mult || !(si || fr)) return 44100.0;
     return 6000000.0 * mult / (8.0 * (hold + 1) * (si + fr / 8196.0));
 }
-static double audio_stream_rate(u5m *m)
-{
-    /* The ROM sample-rate converter (exports #33/#34) is not emulated, so the firmware copies the decoder
-     * output unconverted (e.g. 48 kHz) into the DAC ring. Bypass: run the DAC at the stream's own rate,
-     * read from the player's stream descriptor (1.57 firmware: rate word at 0x356FC, channels at 0x35700). */
-    double dac = audio_rate(m); uint32_t w[2];
-    if (m->rom_calls[34] == 0) return dac;
-    if (u5i_vread(m, 0x356FC, w, 8)) return dac;
-    return (w[1] == 2 && w[0] >= 8000 && w[0] <= 96000) ? (double)w[0] : dac;
-}
+static double audio_rate(const u5m *m) { return srr_rate(R(m, D_AUDIO, 0x20)); }
 static uint64_t audio_play(u5m *m, const uint8_t *data, uint32_t len)
 {
     uint32_t frames, i; int16_t *pcm; double rate;
@@ -231,7 +223,7 @@ static uint64_t audio_play(u5m *m, const uint8_t *data, uint32_t len)
     if (!pcm) return 1;
     if (R(m, D_AUDIO, 0) & 0x40) memcpy(pcm, data, (size_t)frames * 4);        /* 16-bit L/R halfwords */
     else for (i = 0; i < frames * 2; i++) memcpy(&pcm[i], data + i * 4 + 2, 2);  /* 32-bit words, sample in [31:16] */
-    rate = audio_stream_rate(m);
+    rate = audio_rate(m);
     if (m->h.audio && frames) m->h.audio(m->h.ud, pcm, frames, (uint32_t)(rate + 0.5));
     free(pcm);
     return (uint64_t)((double)frames * (double)U5_TICKS_PER_SEC / rate);
@@ -253,6 +245,31 @@ static void dac_begin(u5m *m, uint32_t cur)
     delay = audio_play(m, data, xfer);
     free(data);
     u5i_schedule(m, delay < 1 ? 1 : delay, EV_DAC_END, cur, cmd, nxt, m->apbx_dac_gen);
+}
+
+/* AUDIOIN: the ADC fills memory through APBX channel 0. Samples come from the host (microphone) or are silence. */
+static void adc_begin(u5m *m, uint32_t cur)
+{
+    uint32_t nxt, cmd, buf, xfer, frames = 0, i; uint8_t *data; double rate = srr_rate(R(m, D_AUDIN, 0x20)); uint64_t delay;
+    if (!cur || m->apbx_phore[0] == 0) { m->apbx_adc_busy = 0; return; }
+    m->apbx_adc_busy = 1;
+    if (!(R(m, D_AUDIN, 0) & 1)) { u5i_schedule(m, U5_TICKS_PER_SEC / 1000, EV_ADC_WAIT, cur, m->apbx_adc_gen, 0, 0); return; }
+    nxt = u5i_pread32(m, cur); cmd = u5i_pread32(m, cur + 4); buf = u5i_pread32(m, cur + 8);
+    R(m, D_APBX, 0x40) = cur; R(m, D_APBX, 0x50) = nxt; R(m, D_APBX, 0x60) = cmd; R(m, D_APBX, 0x70) = buf;
+    xfer = cmd >> 16;
+    if ((cmd & 3) == 1 && xfer && (data = (uint8_t *)calloc(xfer, 1))) {
+        int wide = !(R(m, D_AUDIN, 0) & 0x20); int16_t *pcm;       /* WORD_LENGTH: 1 = 16-bit samples, 0 = 32-bit words */
+        frames = xfer / (wide ? 8 : 4);
+        pcm = (int16_t *)calloc((size_t)frames * 2 + 2, 2);
+        if (pcm) {
+            if (m->h.audio_in) m->h.audio_in(m->h.ud, pcm, frames, (uint32_t)(rate + 0.5));
+            if (wide) for (i = 0; i < frames * 2; i++) memcpy(data + i * 4 + 2, &pcm[i], 2); else memcpy(data, pcm, (size_t)frames * 4);
+            free(pcm);
+        }
+        u5i_pwrite(m, buf, data, xfer); free(data);
+    }
+    delay = (uint64_t)((double)frames * (double)U5_TICKS_PER_SEC / rate);
+    u5i_schedule(m, delay < 1 ? 1 : delay, EV_ADC_END, cur, cmd, nxt, m->apbx_adc_gen);
 }
 
 /* ------------------------------------------------------------------ DCP (memcopy / fill only; AES and SHA-1 are reported) */
@@ -323,8 +340,11 @@ int u5d_tim_owns_tick(const u5m *m) { return m->tim_has[0]; }
 
 /* ------------------------------------------------------------------ LRADC buttons */
 static const uint32_t LADDER[7] = {70, 400, 980, 1640, 2330, 3000, 3560};
+/* Steps 1..6 are on the resistor ladder (step 0 is mapped to "unused" by the firmware). Steps 8 and 10 are
+ * the power-switch pin at level 1 / 3 (HW_POWER_STS PSWITCH, bits 19:18), read by the same button interrupt. */
 void u5d_button(u5m *m, int step)
 {
+    m->psw_level = (step >= 8 && step <= 10) ? (uint32_t)(step - 7) : 0;
     if (step >= 0 && step < 7) m->lradc_ch[0] = LADDER[step] * m->lradc_ch[6] / 4096; else m->lradc_ch[0] = 0xFFF;
 }
 void u5d_press_event(u5m *m, int step) { u5d_button(m, step); }
@@ -355,6 +375,7 @@ int u5d_read(u5m *m, int d, uint32_t off, uint32_t *v)
         if (off >= 0x40) { uint32_t n = (off - 0x40) / 0x70, reg = (off - 0x40) % 0x70; if (n < 8 && reg == 0x40) { *v = (m->apbx_phore[n] & 0xFF) << 16; return 1; } }
         *v = r[off >> 2]; return 1; }
     case D_AUDIO: *v = r[off >> 2]; return 1;                   /* plain read-back (CTRL bit 6 WORD_LENGTH is read to convert bytes to samples) */
+    case D_AUDIN: *v = off == 0x10 ? 1u << 31 : r[off >> 2]; return 1;        /* STAT: ADC present */
     case D_ECC8: case D_I2C: case D_DCP: case D_GPMI: case D_POWER: case D_CLKCTRL: case D_PWM:
     case D_DIGCTL: case D_RTC: case D_LRADC: case D_DUART: case D_LCDIF: break;
     default: break;
@@ -367,7 +388,7 @@ int u5d_read(u5m *m, int d, uint32_t off, uint32_t *v)
         if (off == 0xA0) { uint8_t b[4]; nand_read_data(m, b, 4); memcpy(v, b, 4); return 1; }
         *v = r[off >> 2]; return 1;
     case D_POWER:
-        if (off == 0xB0) { *v = 1u << 9; return 1; }           /* DC_OK, no brown-out / low-battery flags */
+        if (off == 0xB0) { *v = (1u << 9) | (m->psw_level << 18); return 1; }      /* DC_OK, power switch level; no brown-out / low-battery flags */
         if (off == 0xD0) { *v = (r[off >> 2] & ~(0x3FFu << 16)) | ((4000u / 8) << 16); return 1; }
         *v = r[off >> 2]; return 1;
     case D_DCP:
@@ -384,7 +405,7 @@ int u5d_read(u5m *m, int d, uint32_t off, uint32_t *v)
         if (off == 0x00) x |= 1u << 31;                        /* PLL locked / powered */
         *v = x; return 1; }
     case D_PWM:
-        if (off == 0) { *v = (r[0] & ~(1u << 31) & ~(0x1Fu << 25)) | (0x1Fu << 25); return 1; }
+        if (off == 0) { *v = r[0] | (0x1Fu << 25); return 1; }   /* PWM0..4 present; SFTRST reads back (power-off waits for it) */
         *v = r[off >> 2]; return 1;
     case D_DIGCTL:
         if (off == 0xC0) {                                     /* HW_DIGCTL_MICROSECONDS: 1 tick = 10 ns */
@@ -439,17 +460,18 @@ int u5d_write(u5m *m, int d, uint32_t off, uint32_t val, uint32_t raw, int kind)
             uint32_t n = (off - 0x40) / 0x70, reg = (off - 0x40) % 0x70;
             if (n < 8 && reg == 0x40) {
                 m->apbx_phore[n] = (m->apbx_phore[n] + (raw & 0xFF)) & 0xFF;
+                if (n == 0 && !m->apbx_adc_busy) adc_begin(m, R(m, D_APBX, 0x50));
                 if (n == 1 && !m->apbx_dac_busy) dac_begin(m, R(m, D_APBX, 0x40 + 1 * 0x70 + 0x10));
                 return 1;
             }
         }
         if (off == 0) {
             uint32_t rst = (val >> 16) & 0xFF, c;
-            for (c = 0; c < 8; c++) if ((rst >> c) & 1) { m->apbx_phore[c] = 0; if (c == 1) { m->apbx_dac_gen++; m->apbx_dac_busy = 0; } }
+            for (c = 0; c < 8; c++) if ((rst >> c) & 1) { m->apbx_phore[c] = 0; if (c == 1) { m->apbx_dac_gen++; m->apbx_dac_busy = 0; } if (c == 0) { m->apbx_adc_gen++; m->apbx_adc_busy = 0; } }
             val &= ~(0xFFu << 16);
         }
         r[off >> 2] = soft_reset(off, val); return 1; }
-    case D_AUDIO: case D_ECC8: r[off >> 2] = soft_reset(off, val); return 1;
+    case D_AUDIO: case D_AUDIN: case D_ECC8: r[off >> 2] = soft_reset(off, val); return 1;
     case D_GPMI:
         if (off == 0xA0) { if (((r[0] >> 24) & 3) == 0) { uint8_t b = (uint8_t)raw; gpmi_send(m, &b, 1); } return 1; }
         r[off >> 2] = soft_reset(off, val); return 1;
@@ -482,7 +504,14 @@ int u5d_write(u5m *m, int d, uint32_t off, uint32_t val, uint32_t raw, int kind)
         if (off == 0xB0 && ((r[0] >> 16) & 1)) { uint8_t b = (uint8_t)raw; lcd_send(m, &b, 1); }
         return 1;
     case D_DIGCTL: m->digctl_has[off >> 2] = 1; r[off >> 2] = val; return 1;
-    default: r[off >> 2] = val; return 1;                      /* POWER, CLKCTRL, PWM */
+    case D_POWER:
+        r[off >> 2] = val;
+        if (off == 0xE0 && (raw >> 16) == 0x3E77 && (raw & 1)) u5i_halt(m, U5_HALT_OFF);    /* HW_POWER_RESET PWD */
+        return 1;
+    case D_CLKCTRL:
+        if (off == 0xF0 && (val & 3)) { u5i_halt(m, U5_HALT_RESET); return 1; }              /* HW_CLKCTRL_RESET: CHIP / DIG */
+        r[off >> 2] = val; return 1;
+    default: r[off >> 2] = val; return 1;                      /* PWM */
     }
 }
 
@@ -505,6 +534,14 @@ void u5d_event(u5m *m, const u5ev *e)
             if ((R(m, D_APBX, 0x10) >> (8 + 1)) & 1) u5i_raise_irq(m, IRQ_DAC_DMA);
         }
         if (cmd & 0x04) dac_begin(m, nxt); else m->apbx_dac_busy = 0;                  /* CHAIN */
+        break; }
+    case EV_ADC_WAIT: if (e->p[1] == m->apbx_adc_gen) adc_begin(m, e->p[0]); break;
+    case EV_ADC_END: {
+        uint32_t cmd = e->p[1], nxt = e->p[2];
+        if (e->p[3] != m->apbx_adc_gen) break;
+        if ((cmd & 0x40) && m->apbx_phore[0]) m->apbx_phore[0]--;
+        if (cmd & 0x08) { R(m, D_APBX, 0x10) |= 1u; if ((R(m, D_APBX, 0x10) >> 8) & 1) u5i_raise_irq(m, IRQ_ADC_DMA); }
+        if (cmd & 0x04) adc_begin(m, nxt); else m->apbx_adc_busy = 0;
         break; }
     case EV_ECC_DONE:
         R(m, D_ECC8, 0) |= 1;

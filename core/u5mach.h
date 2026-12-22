@@ -27,12 +27,21 @@ typedef struct u5host {
     void (*lcd)(void *ud, int dc, const uint8_t *data, uint32_t n);
     /* one DAC buffer: interleaved 16-bit stereo, 'rate' Hz */
     void (*audio)(void *ud, const int16_t *pcm, uint32_t frames, uint32_t rate);
+    /* microphone: fill 'frames' of interleaved 16-bit stereo at 'rate' Hz (the buffer starts zeroed). May be NULL. */
+    void (*audio_in)(void *ud, int16_t *pcm, uint32_t frames, uint32_t rate);
 } u5host;
 
 U5API u5m  *u5m_new(const u5host *host);
 U5API void  u5m_free(u5m *m);
 U5API void  u5m_set_drive(u5m *m, int slot, uint32_t tag, uint32_t type, uint32_t sector_size, uint32_t nsect);
 U5API void  u5m_set_rtc(u5m *m, uint32_t seconds_since_2000);
+U5API uint32_t u5m_get_rtc(const u5m *m);
+/* Battery-backed RTC registers (0..5). They survive a power-off: read them when the machine stops with
+ * U5_HALT_OFF and set them (with the clock) on the next machine before u5m_boot. */
+U5API void  u5m_set_persistent(u5m *m, int n, uint32_t v);
+U5API uint32_t u5m_get_persistent(const u5m *m, int n);
+#define U5_HALT_RESET "RESET"                          /* ... after it reset the chip: boot again with the same registers */
+#define U5_HALT_OFF "POWER OFF"                        /* u5m_halt() text after the firmware switched itself off */
 U5API void  u5m_set_verbose(u5m *m, int on);          /* drive-layer notes and unmodelled-register reports */
 
 /* Load a decrypted boot section (the 'play' section) and run its CALL/JUMP commands.
@@ -44,7 +53,8 @@ U5API int   u5m_run(u5m *m, uint64_t ticks);
 U5API const char *u5m_halt(const u5m *m);
 U5API uint64_t u5m_time(const u5m *m);
 
-/* Button ladder (LRADC): hold step 0..6 from device time 'at' for 'hold' ticks.
+/* Buttons: steps 1..6 = resistor ladder (LRADC), 8 / 10 = power switch pin at level 1 / 3.
+ * u5m_press holds a step from device time 'at' for 'hold' ticks.
  * u5m_button sets the held step immediately (-1 = released). */
 U5API void  u5m_press(u5m *m, int step, uint64_t at, uint64_t hold);
 U5API void  u5m_button(u5m *m, int step);
@@ -53,7 +63,8 @@ U5API void  u5m_button(u5m *m, int step);
 U5API int   u5m_peek(u5m *m, uint32_t va, uint8_t *buf, uint32_t n);
 U5API u5cpu *u5m_cpu(u5m *m);
 
-/* Snapshots. u5m_save returns a malloc'd buffer (free it with u5m_buf_free); u5m_load needs a machine that\n * has the same drives set (u5m_set_drive) and the same host callbacks, but need not have booted. 0 = ok. */
+/* Snapshots. u5m_save returns a malloc'd buffer (free it with u5m_buf_free); u5m_load needs a machine that
+ * has the same drives set (u5m_set_drive) and the same host callbacks, but need not have booted. 0 = ok. */
 U5API uint8_t *u5m_save(u5m *m, uint64_t *len);
 U5API void  u5m_buf_free(void *p);
 U5API int   u5m_load(u5m *m, const uint8_t *data, uint64_t len);

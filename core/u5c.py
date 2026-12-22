@@ -16,7 +16,7 @@ DATA = os.path.join(EMU, 'data')
 TPS = 100_000_000                       # device ticks (= instructions) per second
 MS = TPS // 1000
 MB = 1024 * 1024
-BUTTONS = {'up': 3, 'down': 4, 'left': 2, 'right': 1, 'ok': 5, 'back': 6, 'more': 0}   # ladder steps
+BUTTONS = {'up': 3, 'down': 4, 'left': 2, 'right': 1, 'ok': 5, 'back': 6, 'power': 8, 'more': 10}      # 8, 10 = the two buttons on the PSWITCH pin
 
 LOG = C.CFUNCTYPE(None, C.c_void_p, C.c_uint64, C.c_char_p)
 DRD = C.CFUNCTYPE(C.c_int, C.c_void_p, C.c_int, C.c_uint32, C.c_void_p)
@@ -24,9 +24,11 @@ DWR = C.CFUNCTYPE(C.c_int, C.c_void_p, C.c_int, C.c_uint32, C.c_void_p)
 LCD = C.CFUNCTYPE(None, C.c_void_p, C.c_int, C.c_void_p, C.c_uint32)
 AUD = C.CFUNCTYPE(None, C.c_void_p, C.c_void_p, C.c_uint32, C.c_uint32)
 
+AIN = C.CFUNCTYPE(None, C.c_void_p, C.c_void_p, C.c_uint32, C.c_uint32)
+
 
 class Host(C.Structure):
-    _fields_ = [('ud', C.c_void_p), ('log', LOG), ('drive_read', DRD), ('drive_write', DWR), ('lcd', LCD), ('audio', AUD)]
+    _fields_ = [('ud', C.c_void_p), ('log', LOG), ('drive_read', DRD), ('drive_write', DWR), ('lcd', LCD), ('audio', AUD), ('audio_in', AIN)]
 
 
 class Backing:
@@ -55,6 +57,10 @@ class Machine:
         L.u5m_run.argtypes = [C.c_void_p, C.c_uint64]
         L.u5m_halt.restype = C.c_char_p; L.u5m_halt.argtypes = [C.c_void_p]
         L.u5m_time.restype = C.c_uint64; L.u5m_time.argtypes = [C.c_void_p]
+        L.u5m_set_rtc.argtypes = [C.c_void_p, C.c_uint32]
+        L.u5m_get_rtc.restype = C.c_uint32; L.u5m_get_rtc.argtypes = [C.c_void_p]
+        L.u5m_set_persistent.argtypes = [C.c_void_p, C.c_int, C.c_uint32]
+        L.u5m_get_persistent.restype = C.c_uint32; L.u5m_get_persistent.argtypes = [C.c_void_p, C.c_int]
         L.u5m_press.argtypes = [C.c_void_p, C.c_int, C.c_uint64, C.c_uint64]
         L.u5m_button.argtypes = [C.c_void_p, C.c_int]
         L.u5m_peek.argtypes = [C.c_void_p, C.c_uint32, C.c_void_p, C.c_uint32]
@@ -74,7 +80,7 @@ class Machine:
             (4, 1, 0x60, Backing(2048, os.path.join(DATA, 'sys_60.bin'), 16 * MB)),
             (5, 1, 0x70, Backing(2048, os.path.join(DATA, 'sys_70.bin'), 16 * MB)),
         ]
-        self._cb = Host(None, LOG(self._log), DRD(self._rd), DWR(self._wr), LCD(self._lcd), AUD(self._aud))
+        self._cb = Host(None, LOG(self._log), DRD(self._rd), DWR(self._wr), LCD(self._lcd), AUD(self._aud), AIN(self._ain))
         self.m = L.u5m_new(C.byref(self._cb))
         for s, ty, tag, b in self.drives: L.u5m_set_drive(self.m, s, tag, ty, b.sector, b.nsect)
         L.u5m_set_verbose(self.m, 1 if verbose else 0)
@@ -96,6 +102,12 @@ class Machine:
 
     def _aud(self, ud, pcm, frames, rate):
         self.rate = rate; self.pcm += C.string_at(pcm, frames * 4)
+
+    mic = None                                  # callable(frames, rate) -> bytes (16-bit stereo) or None
+
+    def _ain(self, ud, pcm, frames, rate):
+        b = self.mic(frames, rate) if self.mic else None
+        if b: C.memmove(pcm, b, min(len(b), frames * 4))
 
     # ---- control
     def boot(self):

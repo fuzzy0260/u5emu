@@ -6,15 +6,18 @@ so the first run walks through the player's own first-time setup, and everything
   The emulator and firmware log is printed to this console; --quiet turns it off.
 
 Keys:  arrows = up/down/left/right    Enter or Space = OK    Esc or Backspace = back
-       M or Tab = "..."/record        (hold a key to hold the button: a long press is a different command)
-Menu:  File > Power cycle (cold boot from the firmware) / Factory reset (erase the profile) / Quit
+       M or Tab = "..." (hold = record)   P = power (tap = lock, hold 3 s = off, tap when off = on)
+       (hold a key to hold the button: a long press is a different command)
+Menu:  File > Power cycle (switch the player off, then on) / Factory reset (erase the profile) / Quit
 
 The image files (emu/data/*.bin, u5data.vhd) are never modified. The profile folder holds the sectors the
 player changed (drive<N>.ovl) and a snapshot (resume.csnap): on the next start the player continues exactly
-where you left it, like a suspended device. It is saved every minute and on quit. A power cycle boots the
-firmware from scratch on the saved drives (the player then shows its first-time setup again, see NOTES.md).
+where you left it, like a suspended device. It is saved every minute and on quit. Switching the player off
+with its power button makes the firmware save its own settings; the clock and the battery-backed registers go
+to power.json, resume.csnap is removed, and the next start is a normal power-on.
+Recording uses the PC's default microphone, opened only while the player records.
 """
-import os, sys, time, threading, collections
+import os, sys, json, time, threading, collections
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE); sys.path.insert(0, os.path.join(HERE, '..', 'core'))
 import tkinter as tk
@@ -23,6 +26,8 @@ from PIL import ImageTk
 import u5gui, u5c, panel
 
 AUTOSAVE_S = 60.0
+OFF = b'POWER OFF'; RESET = b'RESET'
+BLANK = bytes(panel.FRAME)
 
 
 class Device(threading.Thread):
@@ -33,7 +38,8 @@ class Device(threading.Thread):
         self.panel = u5gui.LivePanel(); self.m = None
         self.cmds = collections.deque(); self.held = []; self.rel = []; self.down_t = {}
         self.stop = False; self.frame = None; self.ratio = 1.0; self.halt = None
-        self.saved_at = None; self.booting = True
+        self.saved_at = None; self.booting = True; self.off = False; self.ignore = None; self.cycle = None
+        self.mic = u5gui.Mic()
         self._power_on(resume=True)
 
     # called from the GUI thread, applied by the device thread between steps
@@ -41,7 +47,7 @@ class Device(threading.Thread):
     def restart(self): self.cmds.append(('restart',))
     def factory_reset(self): self.cmds.append(('reset',))
 
-    RESUME = 'resume.csnap'
+    RESUME = 'resume.csnap'; POWER = 'power.json'
 
     def _path(self, name): return os.path.join(self.profile, name)
 
@@ -51,7 +57,7 @@ class Device(threading.Thread):
             if not reset: self._save()
             self.m.close()
         for n in os.listdir(self.profile) if os.path.isdir(self.profile) else []:
-            if n.endswith('.tmp') or (reset and (n.endswith('.ovl') or n == self.RESUME)) or (not resume and n == self.RESUME):
+            if n.endswith('.tmp') or (reset and (n.endswith('.ovl') or n in (self.RESUME, self.POWER))) or (not resume and n == self.RESUME):
                 os.remove(self._path(n))
         self.m = u5c.Machine(panel_obj=self.panel, echo=self.log, verbose=self.log)
         self.m.load_overlays(self.profile)
@@ -61,15 +67,53 @@ class Device(threading.Thread):
             except Exception as e:
                 print('resume failed, cold boot instead:', e, file=sys.stderr)
                 self.m.close(); self.m = u5c.Machine(panel_obj=self.panel, echo=self.log, verbose=self.log); self.m.load_overlays(self.profile)
-        if not resumed and self.m.boot(): self.halt = self.m.halt or 'boot failed'
+        self.halt = None; self.off = False; self.cycle = None; self.pressed = False; self.resumed = resumed
+        if not resumed:
+            self._load_power()
+            if self.m.boot(): self.halt = self.m.halt or 'boot failed'
+        self.m.mic = self.mic.read
+        if resumed: self.frame = self._saved_screen() or self.frame       # a still screen is not drawn again by the firmware
+        elif self.frame is None: self.frame = BLANK
         self.held = []; self.rel = []; self.down_t = {}; self.booting = not resumed; self.audio.flush()
         self.wall0 = time.perf_counter(); self.virt0 = self.m.t
         self.last = [self.wall0, self.m.t]; self.next_save = self.wall0 + AUTOSAVE_S
 
+    def _load_power(self):
+        """What the battery keeps alive while the player is off: the clock and the RTC's persistent registers."""
+        try:
+            with open(self._path(self.POWER)) as f: d = json.load(f)
+            regs = [int(v) & 0xFFFFFFFF for v in d['persistent']]; rtc = int(d['rtc']) + max(0, int(time.time() - d['host_time']))
+        except (OSError, ValueError, KeyError, TypeError): return
+        for i, v in enumerate(regs[:6]): self.m.lib.u5m_set_persistent(self.m.m, i, v)
+        self.m.lib.u5m_set_rtc(self.m.m, rtc & 0xFFFFFFFF)
+
+    def _saved_screen(self):
+        try:
+            with open(self._path(self.POWER)) as f: b = bytes.fromhex(json.load(f)['screen'])
+            return b if len(b) == panel.FRAME else BLANK
+        except (OSError, ValueError, KeyError, TypeError): return BLANK
+
+    def _save_power(self):
+        L, m = self.m.lib, self.m.m; tmp = self._path(self.POWER + '.tmp')
+        with open(tmp, 'w') as f:
+            json.dump({'persistent': [L.u5m_get_persistent(m, i) for i in range(6)], 'rtc': L.u5m_get_rtc(m), 'host_time': time.time(),
+                       'screen': (self.frame or BLANK).hex()}, f)
+        os.replace(tmp, self._path(self.POWER))
+
+    def _switched_off(self):
+        """The firmware cut its own power: keep what a real player keeps, and show a dark screen."""
+        cycle = self.cycle or self.m.halt == RESET         # RESET: the firmware restarts itself (after tidying the music list)
+        self.off = True; self.cycle = None; self.booting = False; self.held = []; self.rel = []
+        self._save()
+        if os.path.exists(self._path(self.RESUME)): os.remove(self._path(self.RESUME))
+        self.audio.flush(); self.mic.close(); self.panel.frames.clear(); self.panel.runs.clear(); self.frame = BLANK
+        # a session that was saved while switching itself off: the user has just started the program, so switch on
+        if cycle or (self.resumed and not self.pressed and self.m.t - self.virt0 < 5 * u5c.TPS): self._power_on()
+
     def _save(self):
         """Profile = the sectors the player changed + a snapshot to resume from. Written to .tmp first, then renamed."""
         m = self.m
-        m.save_overlays(self.profile)
+        m.save_overlays(self.profile); self._save_power()
         if not m.halt:
             tmp = self._path(self.RESUME + '.tmp'); m.save(tmp); os.replace(tmp, self._path(self.RESUME))
         self.saved_at = time.time()
@@ -80,10 +124,16 @@ class Device(threading.Thread):
             self._drain()                      # may replace the machine (restart / factory reset): read it afterwards
             if self.stop: break
             m = self.m
-            if m.halt: self.halt = m.halt; time.sleep(0.05); continue
+            if m.halt:
+                if m.halt in (OFF, RESET) and not self.off: self._switched_off()
+                elif m.halt not in (OFF, RESET): self.halt = m.halt
+                time.sleep(0.02); continue
+            if self.cycle and m.t > self.cycle: self._power_on(); continue          # it did not switch off by itself: pull the plug
             now = time.perf_counter()
             behind = self.virt0 + (now - self.wall0) * TPS - m.t
-            if behind > TPS: self.wall0 = now; self.virt0 = m.t; behind = 0        # over 1 s late: stop catching up
+            # Late: stop catching up. The start-up disk checks run far slower than real time; catching up after
+            # them would play the splash screen at several times its speed, so allow almost nothing while booting.
+            if behind > (TPS // 20 if self.booting else TPS): self.wall0 = now; self.virt0 = m.t; behind = 0
             if self.rel:
                 due = [r for r in self.rel if r[0] <= m.t]
                 if due:
@@ -96,7 +146,8 @@ class Device(threading.Thread):
             now = time.perf_counter()
             if now - self.last[0] >= 1.0: self.ratio = (m.t - self.last[1]) / TPS / (now - self.last[0]); self.last[:] = [now, m.t]
             if now >= self.next_save: self._save(); self.next_save = now + AUTOSAVE_S
-            if m.t > 5 * TPS: self.booting = False
+            if m.t > 8 * TPS: self.booting = False
+            self.mic.idle()
             if m.pcm: self.audio.feed(bytes(m.pcm), m.rate); del m.pcm[:]
             p = self.panel; p.flush()
             if p.frames: self.frame = p.frames[-1]
@@ -108,6 +159,13 @@ class Device(threading.Thread):
             if c[0] == 'btn':
                 _, name, down = c
                 m = self.m
+                if self.ignore == name:                                # still the press that switched the player on (keys auto-repeat)
+                    if not down: self.ignore = None
+                    continue
+                if self.off:
+                    if name == 'power' and down: self.ignore = name; self._power_on()
+                    continue
+                self.pressed = True
                 if down:
                     self.rel = [r for r in self.rel if r[1] != name]
                     if name not in self.held: self.held.append(name)
@@ -117,15 +175,20 @@ class Device(threading.Thread):
                     if m.t >= due: self.held.remove(name)
                     else: self.rel.append((due, name))             # a tap shorter than the firmware's sampling: stretch it
                 m.button(self.held[-1] if self.held else None)
-            elif c[0] == 'restart': self._power_on(); self.halt = None
-            elif c[0] == 'reset': self._power_on(reset=True); self.halt = None
+            elif c[0] == 'restart':
+                if self.off or self.m.halt: self._power_on()
+                elif not self.cycle:                                   # hold the power button as a user would, then switch on again
+                    self.held = ['power']; self.rel = [(self.m.t + int(3.5 * u5c.TPS), 'power')]
+                    self.cycle = self.m.t + 12 * u5c.TPS; self.m.button('power')
+            elif c[0] == 'reset': self._power_on(reset=True)
 
     def shutdown(self):
         """Stop the thread, then write the profile. Call from the GUI thread."""
         self.stop = True; self.join(timeout=60)         # a cold boot in progress can take a few seconds to return
         if self.is_alive(): return                        # never free the machine under a running thread
         if self.m:
-            self._save(); self.m.close(); self.m = None
+            if not self.off: self._save()
+            self.mic.close(); self.m.close(); self.m = None
 
 
 class App:
@@ -134,7 +197,7 @@ class App:
         self.root, self.dev, self.audio = root, dev, audio
         root.title('YP-U5'); root.configure(bg='#202020'); root.resizable(False, False)
         menu = tk.Menu(root); fm = tk.Menu(menu, tearoff=0)
-        fm.add_command(label='Power cycle (cold boot from the firmware)', command=dev.restart)
+        fm.add_command(label='Power cycle (off, then on)', command=dev.restart)
         fm.add_command(label='Factory reset...', command=self.factory_reset)
         fm.add_separator(); fm.add_command(label='Quit', command=self.close)
         menu.add_cascade(label='File', menu=fm)
@@ -150,7 +213,7 @@ class App:
             b.bind('<ButtonRelease-1>', lambda e: (b.config(relief='raised'), dev.button(name, False)))
         btn('...', 'more', 0, 0); btn('▲', 'up', 0, 1); btn('Back', 'back', 0, 2)
         btn('◀', 'left', 1, 0); btn('OK', 'ok', 1, 1); btn('▶', 'right', 1, 2)
-        btn('▼', 'down', 2, 1)
+        btn('Power', 'power', 2, 0); btn('▼', 'down', 2, 1)
         bar = tk.Frame(root, bg='#202020'); bar.pack(fill='x', padx=10, pady=(2, 4))
         tk.Label(bar, text='Volume', bg='#202020', fg='#bbb').pack(side='left')
         self.vol = tk.Scale(bar, from_=0, to=100, orient='horizontal', length=160, bg='#202020', fg='#bbb',
@@ -171,14 +234,15 @@ class App:
 
     def show_keys(self):
         messagebox.showinfo('Keys', 'Arrow keys: up / down / left / right\nEnter or Space: OK\nEsc or Backspace: back\n'
-                            'M or Tab: ... / record\n\nHold a key to hold the button (long press).')
+                            'M or Tab: ... (hold: record)\nP: power (tap: lock, hold 3 s: off, tap when off: on)\n\nHold a key to hold the button (long press).')
 
     def tick(self):
         d = self.dev; f = d.frame
         if f is not None and f is not self.shown:
             self.shown = f
             self.img = ImageTk.PhotoImage(panel.to_image(f, self.SCALE)); self.lcd.config(image=self.img)
-        if d.halt: s = f'STOPPED: {d.halt}   (File > Restart)'
+        if d.halt: s = f'STOPPED: {d.halt}   (File > Power cycle)'
+        elif d.off: s = 'switched off - press Power (P) to switch on'
         elif d.booting: s = 'starting up...'
         else:
             saved = time.strftime('%H:%M:%S', time.localtime(d.saved_at)) if d.saved_at else 'not yet'
