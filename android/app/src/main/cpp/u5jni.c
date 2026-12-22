@@ -16,12 +16,13 @@
 #define TPS U5_TICKS_PER_SEC
 #define RING 65536u                                     /* frames, power of two */
 #define MICRING 32768u
-enum { EV_BUTTON, EV_CYCLE };
+#define POWER_HOLD 1.5                                  /* seconds, as on the real player */
+enum { EV_BUTTON, EV_CYCLE, EV_VOLUME };
 
 typedef struct { int kind, a, b; } event;
 static struct {
     pthread_t th; pthread_mutex_t mu; pthread_cond_t cv; int running, quit, visible, asleep;       /* mu guards everything up to 'track' */
-    char *fw, *state, *music; int32_t tz; event ev[64]; int nev;
+    char *fw, *state, *music; int32_t tz; int vol; event ev[64]; int nev;
     uint8_t pix[128 * 64]; uint32_t serial; int st, rec, speed; char note[96]; int loaded; u5track track;
     u5s *s;                                             /* emulator thread only */
     int16_t ring[RING * 2]; atomic_uint wr, rd; atomic_int playing, broken, dry; uint32_t rate; AAudioStream *out; unsigned prefill;
@@ -110,9 +111,9 @@ static void nap(double s)                               /* until an event or for
 }
 static void *run(void *arg)
 {
-    u5sconf c; double w0, saved, next = 0, quiet, mark, t, rep = now(), work = 0; unsigned low = RING; int late = 0; uint64_t v0, vm, v; int i, n, vis, st, busy; event ev[64]; (void)arg;
+    u5sconf c; double w0, saved, next = 0, quiet, mark, t, rep = now(), work = 0, on_at = 0; unsigned low = RING; int late = 0; uint64_t v0, vm, v; int i, n, vis, st, busy; event ev[64]; (void)arg;
     setpriority(PRIO_PROCESS, (id_t)gettid(), -16);
-    memset(&c, 0, sizeof c); c.firmware_dir = G.fw; c.state_file = G.state; c.music_dir = G.music; c.seconds_east = G.tz; c.log = s_log; c.audio = s_audio; c.audio_in = s_mic;
+    memset(&c, 0, sizeof c); c.firmware_dir = G.fw; c.state_file = G.state; c.music_dir = G.music; c.seconds_east = G.tz; c.start_volume = G.vol; c.log = s_log; c.audio = s_audio; c.audio_in = s_mic;
     G.s = u5s_open(&c);
     if (!G.s) { pthread_mutex_lock(&G.mu); G.st = U5S_FAILED; strcpy(G.note, "no firmware"); pthread_mutex_unlock(&G.mu); return 0; }
     w0 = saved = quiet = mark = now(); v0 = vm = u5s_time(G.s); publish(1);
@@ -121,7 +122,13 @@ static void *run(void *arg)
         n = G.nev; memcpy(ev, G.ev, (size_t)n * sizeof *ev); G.nev = 0; vis = G.visible; i = G.quit;
         pthread_mutex_unlock(&G.mu);
         if (i) break;
-        for (i = 0; i < n; i++) if (ev[i].kind == EV_BUTTON) u5s_button(G.s, ev[i].a, ev[i].b); else u5s_power_cycle(G.s);
+        for (i = 0; i < n; i++) {
+            if (ev[i].kind == EV_CYCLE) { on_at = 0; u5s_power_cycle(G.s); }
+            else if (ev[i].kind == EV_VOLUME) u5s_set_start_volume(G.s, ev[i].a);
+            else if (ev[i].a == U5S_POWER && ev[i].b && u5s_state(G.s) == U5S_OFF) on_at = now() + POWER_HOLD;     /* switches on when it is held long enough */
+            else { if (ev[i].a == U5S_POWER) on_at = 0; u5s_button(G.s, ev[i].a, ev[i].b); }
+        }
+        if (on_at && now() >= on_at) { on_at = 0; if (u5s_state(G.s) == U5S_OFF) u5s_button(G.s, U5S_POWER, 1); }
         t = now(); st = u5s_state(G.s);
         busy = st == U5S_BOOTING || u5s_recording(G.s) || (G.loaded && (G.track.state == U5_PLAY_PLAYING || G.track.state == U5_PLAY_SEEKING));
         if (vis || busy || n) quiet = t;
@@ -129,7 +136,7 @@ static void *run(void *arg)
             close_out(); G.rate = 0; close_in();
             if (st == U5S_ON) { u5s_save(G.s); LOG("sleeping"); }
             publish(1); pthread_mutex_lock(&G.mu); G.asleep = 1;
-            while (!G.quit && !G.nev && !(st == U5S_ON && G.visible)) nap(60);
+            while (!G.quit && !G.nev && !(st == U5S_ON && G.visible) && !(on_at && now() >= on_at)) nap(on_at ? (on_at - now() > 0.002 ? on_at - now() : 0.002) : 60);
             G.asleep = 0; pthread_mutex_unlock(&G.mu);
             w0 = saved = quiet = mark = now(); v0 = vm = u5s_time(G.s); continue;
         }
@@ -162,10 +169,10 @@ static void *run(void *arg)
 static char *str(JNIEnv *e, jbyteArray a) { jsize n = (*e)->GetArrayLength(e, a); char *s = calloc(1, (size_t)n + 1); if (s) (*e)->GetByteArrayRegion(e, a, 0, n, (jbyte *)s); return s; }
 static jbyteArray bytes(JNIEnv *e, const char *s) { jsize n = (jsize)strlen(s); jbyteArray a = (*e)->NewByteArray(e, n); if (a) (*e)->SetByteArrayRegion(e, a, 0, n, (const jbyte *)s); return a; }
 
-JF(void, start)(JNIEnv *e, jclass k, jbyteArray fw, jbyteArray state, jbyteArray music, jint tz)
+JF(void, start)(JNIEnv *e, jclass k, jbyteArray fw, jbyteArray state, jbyteArray music, jint tz, jint vol)
 {
     (void)k; if (G.running) return;
-    free(G.fw); free(G.state); free(G.music); G.fw = str(e, fw); G.state = str(e, state); G.music = str(e, music); G.tz = tz;
+    free(G.fw); free(G.state); free(G.music); G.fw = str(e, fw); G.state = str(e, state); G.music = str(e, music); G.tz = tz; G.vol = vol;
     G.quit = G.nev = G.loaded = G.rec = 0; G.st = U5S_BOOTING; G.note[0] = 0; G.serial = 0; memset(&G.track, 0, sizeof G.track); memset(G.pix, 0, sizeof G.pix);
     G.running = !pthread_create(&G.th, 0, run, 0);
 }
@@ -180,6 +187,7 @@ static void post(int kind, int a, int b)
 }
 JF(void, button)(JNIEnv *e, jclass k, jint b, jboolean down) { (void)e; (void)k; post(EV_BUTTON, b, down); }
 JF(void, powerCycle)(JNIEnv *e, jclass k) { (void)e; (void)k; post(EV_CYCLE, 0, 0); }
+JF(void, startVolume)(JNIEnv *e, jclass k, jint v) { (void)e; (void)k; post(EV_VOLUME, v, 0); }
 JF(void, setVisible)(JNIEnv *e, jclass k, jboolean v) { (void)e; (void)k; pthread_mutex_lock(&G.mu); G.visible = v; pthread_cond_signal(&G.cv); pthread_mutex_unlock(&G.mu); }
 JF(void, allowMic)(JNIEnv *e, jclass k, jboolean v) { (void)e; (void)k; atomic_store(&G.mic_ok, v); }
 /* copies the picture as ARGB when it differs from 'serial'; returns the picture's serial */
@@ -190,13 +198,13 @@ JF(jint, screen)(JNIEnv *e, jclass k, jintArray out, jint serial)
     if (ser != serial) (*e)->SetIntArrayRegion(e, out, 0, 128 * 64, px);
     return ser;
 }
-/* out: power state, recording, speed %, track loaded, play state, elapsed ms, total ms, index, count, local_text, asleep, sample rate */
+/* out: power state, recording, speed %, track loaded, play state, elapsed ms, total ms, index, count, local_text, asleep, sample rate, kbit/s */
 JF(void, status)(JNIEnv *e, jclass k, jintArray out)
 {
-    jint v[12]; (void)k; pthread_mutex_lock(&G.mu);
+    jint v[13]; (void)k; pthread_mutex_lock(&G.mu);
     v[0] = G.st; v[1] = G.rec; v[2] = G.speed; v[3] = G.loaded; v[4] = (jint)G.track.state; v[5] = (jint)G.track.elapsed_ms; v[6] = (jint)G.track.total_ms; v[7] = (jint)G.track.index;
-    v[8] = (jint)G.track.count; v[9] = (jint)G.track.local_text; v[10] = G.asleep; v[11] = (jint)G.track.rate;
-    pthread_mutex_unlock(&G.mu); (*e)->SetIntArrayRegion(e, out, 0, 12, v);
+    v[8] = (jint)G.track.count; v[9] = (jint)G.track.local_text; v[10] = G.asleep; v[11] = (jint)G.track.rate; v[12] = (jint)G.track.kbps;
+    pthread_mutex_unlock(&G.mu); (*e)->SetIntArrayRegion(e, out, 0, 13, v);
 }
 /* 0 note, 1 file, 2 title, 3 artist, 4 album */
 JF(jbyteArray, text)(JNIEnv *e, jclass k, jint which)

@@ -100,7 +100,7 @@ public final class PlayerService extends Service {
             Native.allowMic(checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED);
             Native.setVisible(visible);
             Native.start(utf(Setup.firmware(this).getPath()), utf(Setup.state(this).getPath()), utf(Setup.music(this).getPath()),
-                    TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 1000);
+                    TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 1000, Setup.startVolume(this));
             running = true;
             session.setActive(true);
         }

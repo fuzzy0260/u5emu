@@ -202,7 +202,7 @@ static int new_machine(u5s *s)
     s->m = u5m_new(&h); if (!s->m) return 1;
     u5m_set_drive(s->m, 0, 0x0A, 0, 512, u5f_sectors(s->fold));
     for (i = 1; i < 6; i++) u5m_set_drive(s->m, i, s->d[i].tag, s->d[i].type, s->d[i].sector, s->d[i].mb * 1048576u / s->d[i].sector);
-    u5m_set_verbose(s->m, 0);
+    u5m_set_verbose(s->m, 0); u5m_set_start_volume(s->m, s->c.start_volume);
     s->nframe = 0; s->nheld = 0; memset(s->rel_at, 0, sizeof s->rel_at); s->cycle = 0; s->pressed = 0; s->mic = 0;
     s->w0seen = s->w0; s->w0dirty = 0; return 0;
 }
@@ -377,6 +377,7 @@ void u5s_button(u5s *s, int b, int down)
     apply(s);
 }
 void u5s_power_cycle(u5s *s) { if (s->st == U5S_OFF || s->st == U5S_FAILED) power_on(s, 0); else if (!s->cycle) begin_cycle(s); }
+void u5s_set_start_volume(u5s *s, int v) { s->c.start_volume = v; }
 int u5s_music_changed(u5s *s) { int n = sync_folder(s, 1); unread(s); return n > 0; }
 uint64_t u5s_time(const u5s *s) { return s->base + (s->m ? u5m_time(s->m) : 0); }
 int u5s_state(const u5s *s) { return s->st; }

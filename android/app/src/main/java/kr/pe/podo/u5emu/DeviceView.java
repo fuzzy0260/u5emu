@@ -16,7 +16,6 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
@@ -30,20 +29,17 @@ final class DeviceView extends View implements MainActivity.Display {
     private static final int MAX_POINTERS = 10;
 
     private final JSONObject layout;
-    private final int lit;
+    private final int color;
     private final Map<String, Bitmap> pictures = new HashMap<>();
     private final Map<String, Rect> places = new HashMap<>();
     private final String[] pressed = new String[16];                    // button number -> picture while held
     private final int[] held = new int[MAX_POINTERS];                   // finger -> button number
-    private final int[] px = new int[128 * 64];
-    private Bitmap lcd;                                                 // as large as on the screen: every dot has a gap around it
-    private int[] dots;
-    private int dot;
+    private Dots lcd;
     private final Paint sharp = new Paint(), smooth = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final Rect screen = new Rect();
     private String scale = "";
     private byte[] map = new byte[0];
-    private int mapW, serial = -1;
+    private int mapW;
     private float left, top, zoom = 1;
 
     DeviceView(Context c) throws IOException, JSONException {
@@ -54,7 +50,7 @@ final class DeviceView extends View implements MainActivity.Display {
             for (int n; (n = in.read(b)) > 0; ) o.write(b, 0, n);
             layout = new JSONObject(new String(o.toByteArray(), StandardCharsets.UTF_8));
         }
-        lit = Color.parseColor(layout.getJSONObject("colors").getString("lit")) & 0xFFFFFF;
+        color = Color.parseColor(layout.getJSONObject("colors").getString("lit")) & 0xFFFFFF;
         setBackgroundColor(Color.parseColor(layout.getJSONObject("colors").getString("background")));
         sharp.setFilterBitmap(false);
     }
@@ -100,10 +96,7 @@ final class DeviceView extends View implements MainActivity.Display {
             pressed[o.getInt("code")] = o.getString("pressed");
         }
         screen.set(rect(s.getJSONObject("screen")));
-        dot = s.getJSONObject("screen").getInt("pixel");
-        dots = new int[128 * dot * 64 * dot];
-        lcd = Bitmap.createBitmap(128 * dot, 64 * dot, Bitmap.Config.ARGB_8888);
-        serial = -1;
+        lcd = new Dots(s.getJSONObject("screen").getInt("pixel"), color);
         Bitmap m = picture(name + "/button_map.png", Bitmap.Config.ARGB_8888);
         mapW = m.getWidth();
         map = new byte[mapW * m.getHeight()];
@@ -127,20 +120,8 @@ final class DeviceView extends View implements MainActivity.Display {
         }
     }
 
-    @Override public void refresh() {
-        if (lcd == null) return;
-        int s = Native.screen(px, serial);
-        if (s == serial) return;
-        serial = s;
-        int w = 128 * dot, on = dot > 3 ? dot - 1 : dot;                 // the last column and row of a dot stay clear, so the glass shows as a fine grid
-        for (int y = 0; y < 64; y++) {
-            int row = y * dot * w;
-            for (int x = 0; x < 128; x++) Arrays.fill(dots, row + x * dot, row + x * dot + on, (px[y * 128 + x] & 0xFF) << 24 | lit);
-            for (int k = 1; k < on; k++) System.arraycopy(dots, row, dots, row + k * w, w);
-        }
-        lcd.setPixels(dots, 0, w, 0, 0, w, 64 * dot);
-        invalidate();
-    }
+    @Override public boolean lit() { return lcd != null && lcd.lit(); }
+    @Override public void refresh() { if (lcd != null && lcd.refresh()) invalidate(); }
 
     @Override protected void onDraw(Canvas c) {
         if (scale.isEmpty()) return;
@@ -148,7 +129,7 @@ final class DeviceView extends View implements MainActivity.Display {
         c.scale(zoom, zoom);
         for (String n : LAYERS) draw(c, n);
         for (int b : held) if (b != 0) draw(c, pressed[b]);
-        c.drawBitmap(lcd, null, screen, zoom == 1 ? sharp : smooth);
+        c.drawBitmap(lcd.bitmap, null, screen, zoom == 1 ? sharp : smooth);
         draw(c, "glare.png");
     }
     private void draw(Canvas c, String n) {

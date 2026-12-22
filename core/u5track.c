@@ -2,6 +2,7 @@
  *   [0x147AC] -> player context (heap); + 0xB10 = play structure:
  *       +04 state  +10 file size  +20 elapsed s  +24 elapsed ms  +28 total s  +80 rate  +84 channels  +88 kbit/s
  *       +A4 sector of the file's directory entry, relative to the partition
+ *   0x13300 = volume (0..30)
  *   0x133B8 = play-list position (from 0), 0x133C0 = its length
  */
 #include <string.h>

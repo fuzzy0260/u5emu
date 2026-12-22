@@ -477,9 +477,19 @@ static void storage_call(u5m *m, int idx)
 }
 
 /* ------------------------------------------------------------------ HLE dispatch */
+/* 1.57 KR, at the start: ldr r0,[sp,#4] (the last volume); cmp r0,#15; bls 1f; movs r0,#15; str r0,[sp,#4]; 1: bl set_volume.
+ * The switch-on sound comes right after. */
+#define VOLUME_LIMIT 0x163CEAu
+#define VOLUME_SET   0x163CF2u
+
 static int hle(u5cpu *c, uint32_t pc, void *ud)
 {
     u5m *m = (u5m *)ud;
+    if (pc == VOLUME_LIMIT && m->start_volume) {
+        static const uint8_t want[10] = { 0x01, 0x98, 0x0F, 0x28, 0x01, 0xD9, 0x0F, 0x20, 0x01, 0x90 }; uint8_t b[10]; uint32_t v = (uint32_t)m->start_volume;
+        if (!u5i_vread(m, pc - 2, b, 10) && !memcmp(b, want, 10) && !u5i_vwrite(m, u5_get_reg(c, 13) + 4, &v, 4)) { u5_set_reg(c, 0, v); u5_branch(c, VOLUME_SET | 1); return 1; }
+        return 0;
+    }
     if (pc >= U5_ROM_STUBS && pc < U5_ROM_STUBS + 4 * U5_ROM_N && !(pc & 3)) { rom_call(m, (int)((pc - U5_ROM_STUBS) >> 2)); u5_branch(c, u5_get_reg(c, 14)); return 1; }
     if (pc >= STORAGE_STUB && pc < STORAGE_STUB + 4 * STORAGE_NSTUB && !(pc & 3)) { storage_call(m, (int)((pc - STORAGE_STUB) >> 2)); u5_branch(c, u5_get_reg(c, 14)); return 1; }
     if (pc == m->log_fn) { log_print(m); return 0; }
@@ -544,6 +554,7 @@ uint32_t u5m_stat(const u5m *m, int w)
     default: return 0;
     }
 }
+void u5m_set_start_volume(u5m *m, int v) { m->start_volume = v < 0 ? 0 : v > 30 ? 30 : v; if (v > 0) u5_hle_add(m->cpu, VOLUME_LIMIT); }
 int u5m_peek(u5m *m, uint32_t va, uint8_t *buf, uint32_t n) { return u5i_vread(m, va, buf, n); }
 
 void u5m_press(u5m *m, int step, uint64_t at, uint64_t hold)
@@ -745,5 +756,6 @@ int u5m_load(u5m *m, const uint8_t *data, uint64_t len)
     for (i = 0; i < STORAGE_NSTUB; i++) u5_hle_add(m->cpu, STORAGE_STUB + 4 * (uint32_t)i);
     if (m->log_fn) u5_hle_add(m->cpu, m->log_fn);
     if (m->media_init_wrapper) u5_hle_add(m->cpu, m->media_init_wrapper);
+    if (m->start_volume) u5_hle_add(m->cpu, VOLUME_LIMIT);
     return 0;
 }

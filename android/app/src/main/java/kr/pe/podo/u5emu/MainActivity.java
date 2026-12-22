@@ -8,17 +8,15 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
-import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.Paint;
-import android.graphics.Rect;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.SpannableString;
 import android.text.TextUtils;
@@ -33,6 +31,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.GridLayout;
@@ -40,19 +39,29 @@ import android.widget.ImageButton;
 import android.widget.LinearLayout;
 import android.widget.PopupMenu;
 import android.widget.TextView;
+import android.widget.Toast;
 import java.io.File;
 import java.io.IOException;
+import java.text.DecimalFormat;
+import java.text.DecimalFormatSymbols;
 import java.util.Locale;
 import org.json.JSONException;
 
 /** The player: its display and its buttons. Before that, the first-time setup. */
 public final class MainActivity extends Activity implements Choreographer.FrameCallback {
     private static final int ZIP = 1, FOLDER = 2, MIC = 3, NOTIFY = 4;
-    interface Display { void refresh(); }
+    interface Display {
+        void refresh();
+        /** The player's display shows something (it switches itself off after a while). */
+        boolean lit();
+    }
+    private static final int KEEP_ON = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
+    private boolean keeping;
     private Display lcd;
     private TextView song, info;
     private boolean shown, askedMic, askedNotify, importing;
     private int tick;
+    private long litAt;
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
@@ -205,11 +214,12 @@ public final class MainActivity extends Activity implements Choreographer.FrameC
         song.setTextColor(0xFFD8DBE0); song.setTextSize(14); song.setMaxLines(2); song.setEllipsize(TextUtils.TruncateAt.END);
         f.addView(song, new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.START));
         info = new TextView(this);
-        info.setTextColor(0xFF9AA0A8); info.setTextSize(13); info.setPadding(0, 0, 0, dp(16));
-        f.addView(info, new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
+        info.setTextColor(0xFF9AA0A8); info.setTextSize(13); info.setPadding(dp(24), 0, 0, dp(16));
+        f.addView(info, new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.START));
         f.getChildAt(1).setOnApplyWindowInsetsListener((v, i) -> {
             android.graphics.Insets s = i.getInsets(WindowInsets.Type.displayCutout());
             v.setPadding(0, s.top + dp(8), s.right + dp(16), 0);
+            f.getChildAt(3).setPadding(s.left + dp(24), 0, 0, s.bottom + dp(16));
             f.getChildAt(2).setPadding(s.left + dp(24), s.top + dp(14), dp(150), 0);
             return i;
         });
@@ -276,7 +286,8 @@ public final class MainActivity extends Activity implements Choreographer.FrameC
         m.getMenu().add(0, 1, 0, R.string.menu_rescan);
         m.getMenu().add(0, 2, 1, R.string.menu_folder);
         m.getMenu().add(0, 3, 2, R.string.menu_firmware);
-        m.getMenu().add(0, 4, 3, R.string.menu_quit);
+        m.getMenu().add(0, 5, 3, R.string.menu_volume).setCheckable(true).setChecked(Setup.fullVolume(this));
+        m.getMenu().add(0, 4, 4, R.string.menu_quit);
         m.setOnMenuItemClickListener(i -> {
             switch (i.getItemId()) {
                 case 1: Native.powerCycle(); break;
@@ -284,6 +295,11 @@ public final class MainActivity extends Activity implements Choreographer.FrameC
                 case 3:
                     new AlertDialog.Builder(this).setMessage(R.string.firmware_warning).setNegativeButton(android.R.string.cancel, null)
                             .setPositiveButton(android.R.string.ok, (d, w) -> pickZip()).show();
+                    break;
+                case 5:
+                    Setup.setFullVolume(this, !Setup.fullVolume(this));
+                    Native.startVolume(Setup.startVolume(this));
+                    Toast.makeText(this, Setup.fullVolume(this) ? R.string.volume_on : R.string.volume_off, Toast.LENGTH_LONG).show();
                     break;
                 case 4: PlayerService.halt(this); finishAndRemoveTask(); break;
             }
@@ -297,13 +313,22 @@ public final class MainActivity extends Activity implements Choreographer.FrameC
         Choreographer.getInstance().postFrameCallback(this);
         lcd.refresh();
         if (tick++ % 12 != 0) return;
+        // the phone's screen stays on as long as the player's does; short dark moments between two pictures do not count
+        if (lcd.lit()) litAt = SystemClock.uptimeMillis();
+        boolean keep = SystemClock.uptimeMillis() - litAt < 2000 && litAt != 0;
+        if (keep != keeping) { keeping = keep; if (keep) getWindow().addFlags(KEEP_ON); else getWindow().clearFlags(KEEP_ON); }
         Native.Status s = new Native.Status();
         String a = "", b;
         if (s.loaded && s.power == Native.ON) a = (s.artist.isEmpty() ? s.title : s.artist + " - " + s.title) + "\n" + clock(s.elapsed) + " / " + clock(s.total) + "   " + s.index + "/" + s.count;
         if (s.power == Native.OFF) b = getString(R.string.is_off);
         else if (s.power == Native.FAILED) b = getString(R.string.failed, s.note);
         else if (s.power == Native.BOOTING) b = getString(R.string.booting);
-        else b = (lcd instanceof DeviceView ? "" : getString(R.string.speed, s.speed) + "   ") + s.note;     // lying: only what the display does not say
+        else {
+            b = getString(R.string.speed, s.speed);
+            if (s.loaded && s.kbps > 0) b = s.kbps + " kbps   " + b;
+            if (s.loaded && s.rate > 0) b = new DecimalFormat("0.###", DecimalFormatSymbols.getInstance(Locale.ROOT)).format(s.rate / 1000.0) + " kHz   " + b;
+            if (!s.note.isEmpty()) b += "   " + s.note;
+        }
         if (!a.contentEquals(song.getText())) song.setText(a);
         if (!b.contentEquals(info.getText())) info.setText(b);
         if (s.recording && !askedMic && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -314,27 +339,20 @@ public final class MainActivity extends Activity implements Choreographer.FrameC
     @Override public void onRequestPermissionsResult(int req, String[] p, int[] r) { if (req == MIC && r.length > 0) Native.allowMic(r[0] == PackageManager.PERMISSION_GRANTED); }
     private static String clock(int ms) { return String.format(Locale.ROOT, "%d:%02d", ms / 60000, ms / 1000 % 60); }
 
-    /** The 128 x 64 display, enlarged without smoothing. */
+    /** The display alone, as large as fits in whole pixels per dot. */
     private static final class Lcd extends View implements Display {
-        private final int[] px = new int[128 * 64];
-        private final Bitmap bmp = Bitmap.createBitmap(128, 64, Bitmap.Config.ARGB_8888);
-        private final Paint paint = new Paint();
-        private final Rect to = new Rect();
-        private int serial = -1;
+        private Dots dots;
 
-        Lcd(Context c) { super(c); paint.setFilterBitmap(false); setBackgroundColor(Color.BLACK); }
-        @Override public void refresh() {
-            int s = Native.screen(px, serial);
-            if (s == serial) return;
-            serial = s;
-            bmp.setPixels(px, 0, 128, 0, 0, 128, 64);
-            invalidate();
+        Lcd(Context c) { super(c); setBackgroundColor(Color.BLACK); }
+        @Override public boolean lit() { return dots != null && dots.lit(); }
+        @Override public void refresh() { if (dots != null && dots.refresh()) invalidate(); }
+        @Override protected void onMeasure(int w, int h) { int x = MeasureSpec.getSize(w); setMeasuredDimension(x, Math.max(1, x / Dots.W) * Dots.H + Math.round(12 * getResources().getDisplayMetrics().density)); }
+        @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
+            int k = Math.max(1, w / Dots.W);
+            if (dots == null || dots.dot != k) dots = new Dots(k, Color.WHITE);
         }
-        @Override protected void onMeasure(int w, int h) { int x = MeasureSpec.getSize(w); setMeasuredDimension(x, Math.max(1, x / 128) * 64 + Math.round(12 * getResources().getDisplayMetrics().density)); }
         @Override protected void onDraw(Canvas c) {
-            int k = Math.max(1, getWidth() / 128), x = (getWidth() - 128 * k) / 2, y = (getHeight() - 64 * k) / 2;
-            to.set(x, y, x + 128 * k, y + 64 * k);
-            c.drawBitmap(bmp, null, to, paint);
+            if (dots != null) c.drawBitmap(dots.bitmap, (getWidth() - dots.bitmap.getWidth()) / 2, (getHeight() - dots.bitmap.getHeight()) / 2, null);
         }
     }
 }

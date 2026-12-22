@@ -72,6 +72,7 @@ struct u5m {
     int verbose;
     /* boot image */
     uint8_t *sb; uint32_t sblen; uint32_t log_fn, media_init_wrapper;
+    int start_volume;                       /* 0 = the firmware's own */
     /* fallback registers */
     struct { uint32_t addr; uint32_t cnt; } poll[2048]; int unmodelled_seen; uint32_t stat_rd, stat_wr;
     /* devices */

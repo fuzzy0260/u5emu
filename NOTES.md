@@ -623,6 +623,16 @@ A host folder shown as the FAT32 data drive, instead of u5data.vhd. Portable C (
 - `adb push` from Windows cuts Korean file names when the target is a folder; push the folder that holds the files instead.
 - sdkmanager's .bat splits `ndk;28...` at the semicolon and still exits 0; `android.exe sdk install ndk/28.2.13676358` works.
 
+## Volume at switch-on (2026-12-23)
+- The volume setting is at 0x13300 (0..30). It is saved at power-off, but at the start the firmware limits it to 15:
+  0x163CEA `cmp r0,#15; bls; movs r0,#15; str r0,[sp,#4]`, then 0x163CF2 sets it, and the switch-on sound plays with it.
+- `u5m_set_start_volume(v)` hooks 0x163CEA (only if the code bytes match) and starts with v; 0 = the firmware's own behaviour.
+  Writing 0x13300 afterwards is too late: the switch-on sound then still plays at 15 (peak 550 instead of 18424 of 32767).
+- Checked at 30: first start with disk check, normal start, off at volume 0, power cycle, resume. At 0: unchanged behaviour.
+- Android app: on by default, a check item in the menu; acts at the next switch-on. The PC app does not use it (still 15 at most).
+- Android app: the power key switches on only when held 1.5 s; the phone's screen stays on while the player's display is lit
+  (2 s grace). Both displays draw through `Dots.java`. Checked on the S23 Ultra: 0.5 and 1.1 s do nothing, 1.8 s switches on.
+
 ## New-profile check (2026-12-22)
 Empty profile -> first boot (about 20 s of device time, builds the music list) -> first setup with a non-default character -> power off ->
 on: no first setup, the character is kept. The power button is ignored while the POPCON start animation runs.

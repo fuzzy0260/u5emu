@@ -33,6 +33,11 @@ final class Setup {
     static boolean landscape(Context c) { return prefs(c).getBoolean("landscape", false); }
     static void setLandscape(Context c, boolean v) { prefs(c).edit().putBoolean("landscape", v).apply(); }
 
+    /** Start at full volume; otherwise the firmware goes back to 15 when the last volume was higher. */
+    static boolean fullVolume(Context c) { return prefs(c).getBoolean("full_volume", true); }
+    static void setFullVolume(Context c, boolean v) { prefs(c).edit().putBoolean("full_volume", v).apply(); }
+    static int startVolume(Context c) { return fullVolume(c) ? 30 : 0; }
+
     static boolean hasFirmware(Context c) {
         for (String n : FILES) if (!new File(firmware(c), n).isFile()) return false;
         return true;

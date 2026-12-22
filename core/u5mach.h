@@ -64,6 +64,9 @@ U5API void  u5m_button(u5m *m, int step);
 U5API int   u5m_peek(u5m *m, uint32_t va, uint8_t *buf, uint32_t n);
 U5API u5cpu *u5m_cpu(u5m *m);
 
+/* The firmware starts with the last volume, but never above 15. v = 1..30: start with v instead; 0 = leave it. Set before u5m_boot. */
+U5API void  u5m_set_start_volume(u5m *m, int v);
+
 /* Snapshots. u5m_save returns a malloc'd buffer (free it with u5m_buf_free); u5m_load needs a machine that
  * has the same drives set (u5m_set_drive) and the same host callbacks, but need not have booted. 0 = ok. */
 U5API uint8_t *u5m_save(u5m *m, uint64_t *len);
