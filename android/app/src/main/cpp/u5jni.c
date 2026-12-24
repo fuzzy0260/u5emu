@@ -1,7 +1,12 @@
 /* u5jni - runs a u5session on its own thread: pacing, sound (AAudio), microphone, and the calls from Java (Native.java).
+ * Before Android 9 the sound goes through OpenSL ES: the first AAudio (8.x) is unreliable.
  * The emulator belongs to the thread; Java only queues button events and reads copies of the results. */
 #include <aaudio/AAudio.h>
+#include <SLES/OpenSLES.h>
+#include <SLES/OpenSLES_Android.h>
+#include <android/api-level.h>
 #include <android/log.h>
+#include <dlfcn.h>
 #include <jni.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -31,28 +36,71 @@ static struct {
 
 static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec * 1e-9; }
 
-/* ---- sound out */
-static aaudio_data_callback_result_t play(AAudioStream *st, void *ud, void *buf, int32_t n)
+/* ---- OpenSL ES: one engine, a queue of short buffers in each direction */
+#define SLBUFS 4
+typedef struct { SLObjectItf obj; SLAndroidSimpleBufferQueueItf q; int16_t *buf; int frames, ch, at; void (*fn)(int16_t *, int32_t); } slway;
+static SLObjectItf sl_obj, sl_mix; static SLEngineItf sl_eng; static slway SO, SI;
+static int old_audio(void) { static int v = -1; if (v < 0) v = android_get_device_api_level() < 28; return v; }
+static int sl_engine(void)
 {
-    int16_t *o = buf; unsigned r = atomic_load(&G.rd), have = atomic_load(&G.wr) - r; int32_t i = 0;
-    (void)st; (void)ud;
+    if (sl_eng) return 0;
+    if (slCreateEngine(&sl_obj, 0, 0, 0, 0, 0) || (*sl_obj)->Realize(sl_obj, SL_BOOLEAN_FALSE) || (*sl_obj)->GetInterface(sl_obj, SL_IID_ENGINE, &sl_eng)
+        || (*sl_eng)->CreateOutputMix(sl_eng, &sl_mix, 0, 0, 0) || (*sl_mix)->Realize(sl_mix, SL_BOOLEAN_FALSE)) {
+        if (sl_mix) (*sl_mix)->Destroy(sl_mix);
+        if (sl_obj) (*sl_obj)->Destroy(sl_obj);
+        sl_mix = sl_obj = 0; sl_eng = 0; return 1;
+    }
+    return 0;
+}
+static void sl_done(SLAndroidSimpleBufferQueueItf q, void *ud)         /* a buffer was played or filled */
+{
+    slway *w = ud; int16_t *b = w->buf + w->at * w->frames * w->ch;
+    w->fn(b, w->frames); w->at = (w->at + 1) % SLBUFS; (*q)->Enqueue(q, b, (SLuint32)(w->frames * w->ch) * 2);
+}
+static void sl_close(slway *w) { if (w->obj) (*w->obj)->Destroy(w->obj); free(w->buf); memset(w, 0, sizeof *w); }      /* Destroy waits for the callback */
+static int sl_open(slway *w, int rec, uint32_t rate, void (*fn)(int16_t *, int32_t))
+{
+    SLDataLocator_AndroidSimpleBufferQueue lq = { SL_DATALOCATOR_ANDROIDSIMPLEBUFFERQUEUE, SLBUFS };
+    SLDataFormat_PCM pcm = { SL_DATAFORMAT_PCM, rec ? 1 : 2, rate * 1000, SL_PCMSAMPLEFORMAT_FIXED_16, SL_PCMSAMPLEFORMAT_FIXED_16, rec ? SL_SPEAKER_FRONT_CENTER : SL_SPEAKER_FRONT_LEFT | SL_SPEAKER_FRONT_RIGHT, SL_BYTEORDER_LITTLEENDIAN };
+    SLDataLocator_OutputMix lm = { SL_DATALOCATOR_OUTPUTMIX, 0 }; SLDataLocator_IODevice ld = { SL_DATALOCATOR_IODEVICE, SL_IODEVICE_AUDIOINPUT, SL_DEFAULTDEVICEID_AUDIOINPUT, 0 };
+    SLDataSource src = { &lq, &pcm }, mic = { &ld, 0 }; SLDataSink snk = { &lm, 0 }, out = { &lq, &pcm };
+    SLInterfaceID id = SL_IID_ANDROIDSIMPLEBUFFERQUEUE; SLboolean must = SL_BOOLEAN_TRUE; SLPlayItf play; SLRecordItf record; int i;
+    sl_close(w); if (sl_engine()) return 1;
+    lm.outputMix = sl_mix; w->frames = (int)rate / 40; w->ch = rec ? 1 : 2; w->fn = fn; w->buf = calloc((size_t)(w->frames * w->ch * SLBUFS), 2);
+    if (!w->buf || (rec ? (*sl_eng)->CreateAudioRecorder(sl_eng, &w->obj, &mic, &out, 1, &id, &must) : (*sl_eng)->CreateAudioPlayer(sl_eng, &w->obj, &src, &snk, 1, &id, &must))
+        || (*w->obj)->Realize(w->obj, SL_BOOLEAN_FALSE) || (*w->obj)->GetInterface(w->obj, id, &w->q) || (*w->q)->RegisterCallback(w->q, sl_done, w)) goto bad;
+    for (i = 0; i < SLBUFS; i++) if ((*w->q)->Enqueue(w->q, w->buf + i * w->frames * w->ch, (SLuint32)(w->frames * w->ch) * 2)) goto bad;
+    if (rec ? (*w->obj)->GetInterface(w->obj, SL_IID_RECORD, &record) || (*record)->SetRecordState(record, SL_RECORDSTATE_RECORDING)
+            : (*w->obj)->GetInterface(w->obj, SL_IID_PLAY, &play) || (*play)->SetPlayState(play, SL_PLAYSTATE_PLAYING)) goto bad;
+    return 0;
+bad: sl_close(w); return 1;
+}
+
+/* ---- sound out */
+static void play(int16_t *o, int32_t n)
+{
+    unsigned r = atomic_load(&G.rd), have = atomic_load(&G.wr) - r; int32_t i = 0;
     if (!atomic_load(&G.playing) && have >= G.prefill) atomic_store(&G.playing, 1);
     if (atomic_load(&G.playing)) for (; i < n && (unsigned)i < have; i++) { o[2 * i] = G.ring[((r + i) & (RING - 1)) * 2]; o[2 * i + 1] = G.ring[((r + i) & (RING - 1)) * 2 + 1]; }
     if (i < n) { if (atomic_exchange(&G.playing, 0)) atomic_fetch_add(&G.dry, 1); memset(o + 2 * i, 0, (size_t)(n - i) * 4); }        /* ran dry: refill before going on */
     atomic_store(&G.rd, r + (unsigned)i);
-    return AAUDIO_CALLBACK_RESULT_CONTINUE;
 }
+static aaudio_data_callback_result_t aa_play(AAudioStream *st, void *ud, void *buf, int32_t n) { (void)st; (void)ud; play(buf, n); return AAUDIO_CALLBACK_RESULT_CONTINUE; }
+/* settings that came with Android 9 */
+static void aa_set(AAudioStreamBuilder *b, const char *name, int32_t v) { void (*f)(AAudioStreamBuilder *, int32_t) = (void (*)(AAudioStreamBuilder *, int32_t))dlsym(RTLD_DEFAULT, name); if (f) f(b, v); }
+static int out_open(void) { return G.out || SO.obj; }
 static void gone(AAudioStream *st, void *ud, aaudio_result_t e) { (void)st; (void)ud; (void)e; atomic_store(&G.broken, 1); }     /* e.g. headphones unplugged */
-static void close_out(void) { if (G.out) { AAudioStream_requestStop(G.out); AAudioStream_close(G.out); G.out = 0; } }
+static void close_out(void) { if (G.out) { AAudioStream_requestStop(G.out); AAudioStream_close(G.out); G.out = 0; } sl_close(&SO); }
 static void open_out(uint32_t rate)
 {
     AAudioStreamBuilder *b; aaudio_result_t r;
     close_out(); atomic_store(&G.rd, atomic_load(&G.wr)); atomic_store(&G.playing, 0); atomic_store(&G.broken, 0); G.rate = rate; G.prefill = rate / 4;         /* 0.25 s: covers the pause while the state is saved */
+    if (old_audio()) { LOG("audio output %u Hz (OpenSL ES)%s", rate, sl_open(&SO, 0, rate, play) ? ": failed" : ""); return; }
     if (AAudio_createStreamBuilder(&b)) return;
     AAudioStreamBuilder_setFormat(b, AAUDIO_FORMAT_PCM_I16); AAudioStreamBuilder_setChannelCount(b, 2); AAudioStreamBuilder_setSampleRate(b, (int32_t)rate);
-    AAudioStreamBuilder_setUsage(b, AAUDIO_USAGE_MEDIA); AAudioStreamBuilder_setContentType(b, AAUDIO_CONTENT_TYPE_MUSIC);
+    aa_set(b, "AAudioStreamBuilder_setUsage", 1 /* media */); aa_set(b, "AAudioStreamBuilder_setContentType", 2 /* music */);
     AAudioStreamBuilder_setPerformanceMode(b, AAUDIO_PERFORMANCE_MODE_POWER_SAVING);
-    AAudioStreamBuilder_setDataCallback(b, play, 0); AAudioStreamBuilder_setErrorCallback(b, gone, 0);
+    AAudioStreamBuilder_setDataCallback(b, aa_play, 0); AAudioStreamBuilder_setErrorCallback(b, gone, 0);
     r = AAudioStreamBuilder_openStream(b, &G.out); AAudioStreamBuilder_delete(b);
     if (r) { G.out = 0; LOG("audio output: %s", AAudio_convertResultToText(r)); return; }
     AAudioStream_requestStart(G.out); LOG("audio output %u Hz", rate);
@@ -61,27 +109,29 @@ static void s_audio(void *ud, const int16_t *p, uint32_t n, uint32_t rate)
 {
     unsigned w = atomic_load(&G.wr), i; (void)ud;
     if (rate != G.rate || atomic_load(&G.broken)) open_out(rate);
-    if (!G.out) return;
+    if (!out_open()) return;
     for (i = 0; i < n && w - atomic_load(&G.rd) < RING; i++, w++) { G.ring[(w & (RING - 1)) * 2] = p[2 * i]; G.ring[(w & (RING - 1)) * 2 + 1] = p[2 * i + 1]; }
     atomic_store(&G.wr, w);
 }
 
 /* ---- microphone: opened when the player records, closed soon after */
-static aaudio_data_callback_result_t hear(AAudioStream *st, void *ud, void *buf, int32_t n)
+static void hear(int16_t *p, int32_t n)
 {
-    const int16_t *p = buf; unsigned w = atomic_load(&G.mw); int32_t i; (void)st; (void)ud;
+    unsigned w = atomic_load(&G.mw); int32_t i;
     for (i = 0; i < n && w - atomic_load(&G.mr) < MICRING; i++, w++) G.mic[w & (MICRING - 1)] = p[i];
-    atomic_store(&G.mw, w); return AAUDIO_CALLBACK_RESULT_CONTINUE;
+    atomic_store(&G.mw, w);
 }
-static void close_in(void) { if (G.in) { AAudioStream_requestStop(G.in); AAudioStream_close(G.in); G.in = 0; } }
+static aaudio_data_callback_result_t aa_hear(AAudioStream *st, void *ud, void *buf, int32_t n) { (void)st; (void)ud; hear(buf, n); return AAUDIO_CALLBACK_RESULT_CONTINUE; }
+static void close_in(void) { if (G.in) { AAudioStream_requestStop(G.in); AAudioStream_close(G.in); G.in = 0; } sl_close(&SI); }
 static void s_mic(void *ud, int16_t *p, uint32_t n, uint32_t rate)
 {
     unsigned r, i; (void)ud; rate = (rate + 12) / 25 * 25;
-    if ((!G.in || rate != G.in_rate) && atomic_load(&G.mic_ok) && now() > G.in_retry) {
+    if ((!(G.in || SI.obj) || rate != G.in_rate) && atomic_load(&G.mic_ok) && now() > G.in_retry) {
         AAudioStreamBuilder *b; close_in(); G.in_rate = rate; G.in_retry = now() + 1; atomic_store(&G.mr, atomic_load(&G.mw));
-        if (!AAudio_createStreamBuilder(&b)) {
+        if (old_audio()) { if (sl_open(&SI, 1, rate, hear)) LOG("microphone %u Hz (OpenSL ES): failed", rate); }
+        else if (!AAudio_createStreamBuilder(&b)) {
             AAudioStreamBuilder_setDirection(b, AAUDIO_DIRECTION_INPUT); AAudioStreamBuilder_setFormat(b, AAUDIO_FORMAT_PCM_I16); AAudioStreamBuilder_setChannelCount(b, 1);
-            AAudioStreamBuilder_setSampleRate(b, (int32_t)rate); AAudioStreamBuilder_setInputPreset(b, AAUDIO_INPUT_PRESET_VOICE_RECOGNITION); AAudioStreamBuilder_setDataCallback(b, hear, 0);
+            AAudioStreamBuilder_setSampleRate(b, (int32_t)rate); aa_set(b, "AAudioStreamBuilder_setInputPreset", 6 /* voice recognition */); AAudioStreamBuilder_setDataCallback(b, aa_hear, 0);
             if (AAudioStreamBuilder_openStream(b, &G.in)) G.in = 0; else AAudioStream_requestStart(G.in);
             AAudioStreamBuilder_delete(b);
         }
@@ -142,7 +192,7 @@ static void *run(void *arg)
         }
         v = u5s_time(G.s);
         {   /* the wall clock sets the pace; a little faster or slower keeps the sound buffer half a prefill above empty */
-            double fill = G.out && atomic_load(&G.playing) ? (double)(atomic_load(&G.wr) - atomic_load(&G.rd)) / (G.prefill + 1.0) : 1.0, adj = (1.0 - fill) * 0.01;
+            double fill = out_open() && atomic_load(&G.playing) ? (double)(atomic_load(&G.wr) - atomic_load(&G.rd)) / (G.prefill + 1.0) : 1.0, adj = (1.0 - fill) * 0.01;
             double due; if (adj > 0.005) adj = 0.005; if (adj < -0.005) adj = -0.005;
             due = (t - w0) * (1 + adj) * TPS - (double)(v - v0);
             if (due > (st == U5S_BOOTING ? TPS / 20 : TPS / 4)) { w0 = t; v0 = v; due = TPS / 100; late++; }          /* too late: do not catch up */
@@ -155,7 +205,7 @@ static void *run(void *arg)
                 rep = now(); work = 0; low = RING; late = 0;
             }
         }
-        if (G.in && !u5s_recording(G.s)) close_in();
+        if ((G.in || SI.obj) && !u5s_recording(G.s)) close_in();
         t = now(); if (t - mark >= 1) { G.speed = (int)((double)(u5s_time(G.s) - vm) / TPS / (t - mark) * 100 + 0.5); mark = t; vm = u5s_time(G.s); }
         i = t >= next; if (i) next = t + 0.2;
         publish(i);

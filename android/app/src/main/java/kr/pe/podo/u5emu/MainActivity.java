@@ -19,7 +19,6 @@ import android.graphics.drawable.StateListDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.Environment;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.SpannableString;
@@ -54,7 +53,7 @@ import org.json.JSONException;
 
 /** The player: its display and its buttons. Before that, the first-time setup. */
 public final class MainActivity extends Activity implements Choreographer.FrameCallback {
-    private static final int ZIP = 1, FOLDER = 2, MIC = 3, NOTIFY = 4;
+    private static final int ZIP = 1, FOLDER = 2, MIC = 3, NOTIFY = 4, FILES = 5;
     interface Display {
         void refresh();
         /** The player's display shows something (it switches itself off after a while). */
@@ -66,7 +65,7 @@ public final class MainActivity extends Activity implements Choreographer.FrameC
     private boolean keeping;
     private Display lcd;
     private TextView song, info;
-    private boolean shown, askedMic, askedNotify, importing;
+    private boolean shown, askedMic, askedNotify, askedFiles, importing;
     private int tick;
     private long litAt;
     private boolean on, away, pipSet;               // the player is on; one of our own dialogs is in front; leaving opens the small window
@@ -146,7 +145,13 @@ public final class MainActivity extends Activity implements Choreographer.FrameC
     }
 
     private int dp(float v) { return Math.round(v * getResources().getDisplayMetrics().density); }
+    @SuppressWarnings("deprecation")
     private void bars(boolean show) {
+        if (Build.VERSION.SDK_INT < 30) {
+            getWindow().getDecorView().setSystemUiVisibility(show ? 0 : View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    | View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+            return;
+        }
         WindowInsetsController w = getWindow().getDecorView().getWindowInsetsController();
         if (w == null) return;
         w.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
@@ -157,7 +162,8 @@ public final class MainActivity extends Activity implements Choreographer.FrameC
         l.setOrientation(LinearLayout.VERTICAL);
         l.setGravity(Gravity.CENTER);
         l.setBackgroundColor(0xFF17181A);
-        l.setOnApplyWindowInsetsListener((v, i) -> {
+        l.setPadding(dp(16), dp(16), dp(16), dp(16));           // up to Android 10 the window itself stays clear of the bars
+        if (Build.VERSION.SDK_INT >= 30) l.setOnApplyWindowInsetsListener((v, i) -> {
             android.graphics.Insets s = i.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
             v.setPadding(s.left + dp(16), s.top + dp(16), s.right + dp(16), s.bottom + dp(16));
             return i;
@@ -181,13 +187,22 @@ public final class MainActivity extends Activity implements Choreographer.FrameC
     private void setupScreen() {
         LinearLayout l = page();
         label(l, getString(R.string.app_name), Color.WHITE, 24);
-        if (!Environment.isExternalStorageManager()) {
+        if (!Setup.canUseFiles(this) && Build.VERSION.SDK_INT < 30) {
+            label(l, getString(R.string.need_storage, Setup.music(this).getPath()), 0xFFCCCCCC, 15);
+            step(l, R.string.allow_files, v -> askFiles());
+        } else if (!Setup.canUseFiles(this)) {
             label(l, getString(R.string.need_files, Setup.music(this).getPath()), 0xFFCCCCCC, 15);
             step(l, R.string.allow_files, v -> startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:" + getPackageName()))));
         } else {
             label(l, getString(R.string.need_firmware), 0xFFCCCCCC, 15);
             step(l, R.string.pick_zip, v -> pickZip());
         }
+    }
+    private void askFiles() {
+        boolean refused = askedFiles && !shouldShowRequestPermissionRationale(Manifest.permission.WRITE_EXTERNAL_STORAGE);      // "do not ask again": only the settings help
+        askedFiles = true;
+        if (refused) startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName())));
+        else requestPermissions(new String[] {Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE}, FILES);
     }
     private void pickZip() { startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), ZIP); }
 
@@ -265,7 +280,9 @@ public final class MainActivity extends Activity implements Choreographer.FrameC
         info = new TextView(this);
         info.setTextColor(0xFF9AA0A8); info.setTextSize(13); info.setPadding(dp(24), 0, 0, dp(16));
         f.addView(info, new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.START));
-        f.getChildAt(1).setOnApplyWindowInsetsListener((v, i) -> {
+        f.getChildAt(1).setPadding(0, dp(8), dp(16), 0);
+        song.setPadding(dp(24), dp(14), dp(150), 0);
+        if (Build.VERSION.SDK_INT >= 30) f.getChildAt(1).setOnApplyWindowInsetsListener((v, i) -> {
             android.graphics.Insets s = i.getInsets(WindowInsets.Type.displayCutout());
             v.setPadding(0, s.top + dp(8), s.right + dp(16), 0);
             f.getChildAt(3).setPadding(s.left + dp(24), 0, 0, s.bottom + dp(16));
@@ -312,7 +329,9 @@ public final class MainActivity extends Activity implements Choreographer.FrameC
         s.addState(new int[] {}, round(0xFF34373B));
         v.setBackground(s);
         GridLayout.LayoutParams p = new GridLayout.LayoutParams(GridLayout.spec(row, GridLayout.CENTER), GridLayout.spec(col, GridLayout.CENTER));
-        p.width = dp(92); p.height = dp(72); p.setMargins(dp(5), dp(5), dp(5), dp(5));
+        Configuration z = getResources().getConfiguration();      // small screens: smaller keys, so that everything fits
+        int h = Math.max(z.screenWidthDp, z.screenHeightDp), w = Math.min(z.screenWidthDp, z.screenHeightDp);
+        p.width = dp(Math.min(92, (w - 32) / 3 - 10)); p.height = dp(Math.max(36, Math.min(72, (h - 220 - w / 2) / 3 - 10))); p.setMargins(dp(5), dp(5), dp(5), dp(5));
         g.addView(v, p);
         return v;
     }
@@ -396,7 +415,10 @@ public final class MainActivity extends Activity implements Choreographer.FrameC
             requestPermissions(new String[] {Manifest.permission.RECORD_AUDIO}, MIC);
         }
     }
-    @Override public void onRequestPermissionsResult(int req, String[] p, int[] r) { if (req == MIC && r.length > 0) Native.allowMic(r[0] == PackageManager.PERMISSION_GRANTED); }
+    @Override public void onRequestPermissionsResult(int req, String[] p, int[] r) {
+        if (req == MIC && r.length > 0) Native.allowMic(r[0] == PackageManager.PERMISSION_GRANTED);
+        if (req == FILES && shown && !importing) build();
+    }
     private static String clock(int ms) { return String.format(Locale.ROOT, "%d:%02d", ms / 60000, ms / 1000 % 60); }
 
     /** The display alone: as large as fits in whole pixels per dot, or filling the small window. */

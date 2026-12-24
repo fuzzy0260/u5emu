@@ -19,6 +19,7 @@ import android.media.AudioManager;
 import android.media.MediaMetadata;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
+import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
@@ -139,9 +140,12 @@ public final class PlayerService extends Service {
 
     private void goForeground(Native.Status s) {
         boolean mic = s.recording && checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
-        int type = ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK | (mic ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE : 0);
         micType = s.recording;
-        try { startForeground(ID, notification(s), type); foreground = true; }
+        try {
+            if (Build.VERSION.SDK_INT >= 30) startForeground(ID, notification(s), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK | (mic ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE : 0));
+            else startForeground(ID, notification(s));           // older ones know no microphone type
+            foreground = true;
+        }
         catch (RuntimeException e) { Log.w("u5emu", "foreground: " + e); }      // not allowed from the background: try again when visible
     }
 

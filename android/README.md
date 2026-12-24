@@ -1,6 +1,6 @@
 # u5emu (안드로이드)
 
-`core/`의 C 코드를 그대로 컴파일해서 쓰는 앱입니다. 외부 라이브러리는 없습니다. Android 11 이상, 64비트 ARM.
+`core/`의 C 코드를 그대로 컴파일해서 쓰는 앱입니다. 외부 라이브러리는 없습니다. Android 8.0 이상, ARM(64비트, 32비트).
 
 ## 설치
 아무것도 없는 상태에서 시작한다면 [MANUAL.md](../MANUAL.md)를 보세요. 아래는 PC에서 `u5app.py`로 쓰던 설정을 폰으로 옮기는 방법입니다.
@@ -8,7 +8,7 @@
 1. PC에서 `python tools/make_phone_zip.py`를 실행합니다. `data/u5firmware.zip`이 생깁니다(펌웨어 + `profile`의 기기 설정). **펌웨어가 들어 있으니 공유하지 마세요.**
 2. 폰에 `u5emu` 폴더를 만들고 `U5Data`의 내용(`Music`, `Playlists` ...)을 복사합니다. 다른 폴더를 쓰려면 앱 메뉴에서 바꿉니다. 0.2까지 쓰던 `YP-U5` 폴더는 `u5emu` 폴더가 없으면 그대로 쓰고, 폴더 이름을 `u5emu`로 바꿔도 됩니다.
 3. `u5firmware.zip`과 APK를 폰에 복사하고 APK를 설치합니다.
-4. 앱을 열어 모든 파일 접근 권한을 허용하고 `u5firmware.zip`을 고릅니다.
+4. 앱을 열어 모든 파일 접근 권한(Android 10 이하는 저장공간 권한)을 허용하고 `u5firmware.zip`을 고릅니다.
 
 ## 빌드
 ```powershell
@@ -16,6 +16,11 @@ $env:JAVA_HOME = "E:\Android\jdk-21.0.13.1+2"; $env:ANDROID_HOME = "E:\Android\S
 E:\Android\gradle-8.9\bin\gradle.bat assembleDebug
 ```
 버전은 저장소 맨 위의 `VERSION` 파일에서 가져옵니다. NDK 28.2.13676358이 필요합니다. 결과: `app/build/outputs/apk/debug/app-debug.apk`
+
+## 오래된 기기 (Android 8~10)
+- **속도:** 에뮬레이터라서 CPU를 많이 씁니다. 앱에 표시되는 `속도`가 재생 중에 100%보다 낮으면 그 기기에서는 소리가 끊깁니다.
+- **SD카드:** Android 10 이하에서는 앱이 SD카드에 쓸 수 없습니다. SD카드의 음악 폴더를 골라도 재생은 되지만 녹음, 기기에서 곡 지우기는 폴더에 반영되지 않습니다. 이때 "cannot write to the music folder"가 나옵니다. 모두 쓰려면 내장 저장공간에 두세요.
+- 소리는 Android 8에서는 OpenSL ES, 9부터는 AAudio로 냅니다.
 
 ## 화면
 - 오른쪽 위의 **가로/세로 전환** 버튼으로 바꿉니다. 고른 방향은 다음에 켤 때도 유지되고, 폰의 자동 회전 설정과는 상관없습니다.

@@ -649,6 +649,15 @@ The session ignored both, so the last picture stayed and looked frozen. Now `u5s
 "no track" while playing; the phone app then saw nothing playing, and out of sight it would have gone to sleep. [0x19330] is right while playing,
 paused, in menus, dark, woken, after a second start, with and without the AUI set. The Python tools still show the last picture.
 
+## Android 8.0 and up, 64 and 32 bit (2026-12-24, version 0.4)
+One APK: minSdk 26, arm64-v8a + armeabi-v7a, the paths are chosen at run time. Below 30: storage permission instead of "all files" (no writing
+to an SD card there), old full-screen flags, no service type. Below 28: OpenSL ES in both directions instead of AAudio (unreliable in 8.x),
+plain bitmaps. AAudio settings of 28 are looked up with dlsym. The keys shrink on small screens (320 x 533 dp fits).
+Checked: lint has no NewApi; x86 and x64 builds of the core give the same sound and pictures. On the S23 Ultra, with a test app that forced the
+old paths (target 29): permission, setup, both layouts, playing through OpenSL ES, small window, also as a 32-bit app (48-68 % of a core, 64-bit
+25-51 %; ran dry 0 while playing). The release code on the same phone: playing, small window. Not checked: a real Android 8-10 device, its speed,
+the microphone through OpenSL ES. The PC has no hypervisor, so no virtual device.
+
 ## Starting afresh instead of the snapshot (2026-12-23)
 `u5sconf.resume` (0 by default; menu item in both programs). The state file is written as before, snapshot included, so nothing is lost when the
 phone kills the app. With resume off `u5s_open` continues the snapshot only to hold the power button, unheard and unpaced (0.1-1 s), so that the

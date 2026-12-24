@@ -8,6 +8,7 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Rect;
+import android.os.Build;
 import android.util.Log;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
@@ -88,7 +89,7 @@ final class DeviceView extends View implements MainActivity.Display {
         JSONObject l = s.getJSONObject("layers"), b = s.getJSONObject("buttons");
         for (Iterator<String> i = l.keys(); i.hasNext(); ) {
             String k = i.next();
-            pictures.put(k, picture(name + "/" + k, Bitmap.Config.HARDWARE));
+            pictures.put(k, picture(name + "/" + k, Build.VERSION.SDK_INT >= 28 ? Bitmap.Config.HARDWARE : Bitmap.Config.ARGB_8888));
             places.put(k, rect(l.getJSONObject(k)));
         }
         for (Iterator<String> i = b.keys(); i.hasNext(); ) {

@@ -1,8 +1,11 @@
 package kr.pe.podo.u5emu;
 
+import android.Manifest;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Environment;
 import android.provider.DocumentsContract;
 import java.io.File;
@@ -52,7 +55,12 @@ final class Setup {
         for (String n : FILES) if (!new File(firmware(c), n).isFile()) return false;
         return true;
     }
-    static boolean ready(Context c) { return Environment.isExternalStorageManager() && hasFirmware(c); }
+    static boolean ready(Context c) { return canUseFiles(c) && hasFirmware(c); }
+    static boolean canUseFiles(Context c) {
+        return Build.VERSION.SDK_INT >= 30 ? Environment.isExternalStorageManager()
+                : c.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+                && c.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
+    }
 
     /** Unpacks u5firmware.zip (made by tools/make_phone_zip.py). Nothing is replaced unless the zip is complete. */
     static void importFirmware(Context c, Uri zip) throws IOException {
