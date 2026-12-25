@@ -47,7 +47,7 @@
 | Visual Studio 2026 Community, "C++를 사용한 데스크톱 개발" | Windows 빌드 | 다른 버전이나 위치면 `win\build.bat`의 `vcvarsall.bat` 경로를 고칩니다 |
 | JDK 21, Gradle 8.9, Android SDK 35, NDK 28.2.13676358 | 안드로이드 빌드 | `build_all.bat`은 `E:\Android`에 있다고 가정합니다. 다르면 `JAVA_HOME`, `ANDROID_HOME`을 지정하고 `gradle.bat` 경로를 고칩니다 |
 
-저장소를 받습니다(비공개라 GitHub 로그인이 필요합니다). **안드로이드 빌드는 경로에 공백이 있으면 실패**하니 공백 없는 곳에 받으세요.
+저장소를 받습니다. **안드로이드 빌드는 경로에 공백이 있으면 실패**하니 공백 없는 곳에 받으세요.
 
 ```powershell
 git clone https://github.com/fuzzy0260/u5emu.git
