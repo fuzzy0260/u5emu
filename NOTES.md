@@ -125,7 +125,7 @@ i.MX23 기준 추정 역할. STMP3770은 일부 다를 수 있음 — 추후 레
 - `sb_unpack.ps1` — SB2 복호화+섹션 추출 (.NET AES). 사용: `sb_unpack.ps1 -Path <file.sb> -OutDir <dir>`
 - `parse_boot.ps1` — 복호화된 부트 섹션 .bin의 명령 리스트 출력.
 - `sbfw_analyze.py` — 부트섹션 파싱→플랫메모리→MMIO 스캔→엔트리 역어셈블(capstone/Thumb).
-- Python: `C:\Users\yunsung hong\AppData\Local\Programs\Python\Python312\python.exe`
+- Python: `C:\Users\<user>\AppData\Local\Programs\Python\Python312\python.exe`
   libs: capstone 5.0.9, unicorn 2.1.4, keystone, pillow, numpy. (-I 플래그로 실행)
 
 ## Phase 3 진행2 (2026-12-13) — 드라이브 HLE + VHD + 1.57 Live Update
