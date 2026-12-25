@@ -649,6 +649,22 @@ The session ignored both, so the last picture stayed and looked frozen. Now `u5s
 "no track" while playing; the phone app then saw nothing playing, and out of sight it would have gone to sleep. [0x19330] is right while playing,
 paused, in menus, dark, woken, after a second start, with and without the AUI set. The Python tools still show the last picture.
 
+## Faster core (2026-12-25, version 0.5)
+Playing takes only about 10 M instructions a second, but the interpreter needed some 50 host cycles for each: every instruction was taken apart
+again. `core/u5fast.h` decodes each instruction once into a 12-byte record per 1 KiB page of code and jumps from record to record (computed goto
+with clang, a switch with MSVC). Rare instructions, MMIO, page faults, unusual addresses go to the old `exec_arm`/`exec_thumb`, now "the
+reference" (`u5_set_reference`). Instruction counts and interrupt moments are unchanged, so sound, pictures and snapshots are too.
+- Records are dropped when their memory is written: by the CPU (pages with code are not in the table of directly writable RAM) or from outside
+  (`u5_ram_written`, called by `u5i_pwrite`; **any new code that writes mapped RAM must call it**).
+- The 64 MB SDRAM window is never touched by the firmware. It is now allocated on first use (snapshot format unchanged).
+- Times real time, one core, playing with old -> new code: PC 6-8 -> 20-30; S23 Ultra slowest core 2.7 -> 9 (64 bit), 1.6 -> 7.5 (32 bit); middle
+  core 9.8 -> 35 and 6.7 -> 33. The first 8 s of a start (all instructions busy): PC 0.7 -> 2.4, slowest phone core about 1.
+- Checks: `core/test/fast_fuzz.c` (random code, reference against fast: 390 M instructions on x64, 52 M on the phone, 32 and 64 bit); three scripted
+  sessions (first start with setup, two songs with keys, menus, recording, switching off) with equal sound, pictures, log and whole machine state.
+- Fixed on the way: the total time of VBR songs was 1000 times too long in the info line and the media session (+28 is ms, not s, when the bit
+  rate at +88 is 0; checked with all three VBR songs).
+- Tried without gain: -O2 against -O3. Decoded records larger than 12 bytes cost 5 % on small cores (cache).
+
 ## Android 8.0 and up, 64 and 32 bit (2026-12-24, version 0.4)
 One APK: minSdk 26, arm64-v8a + armeabi-v7a, the paths are chosen at run time. Below 30: storage permission instead of "all files" (no writing
 to an SD card there), old full-screen flags, no service type. Below 28: OpenSL ES in both directions instead of AAudio (unreliable in 8.x),

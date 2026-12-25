@@ -180,7 +180,8 @@ int u5m_track(u5m *m, u5track *t)
     if (!u5i_vread(m, P_INDEX, w, 4)) idx = le32(w);
     if (!u5i_vread(m, P_COUNT, w, 4)) cnt = le32(w);
     if (idx >= cnt || cnt > 65535) idx = cnt = 0; else idx++;
-    t->state = le32(p + 4); t->elapsed_ms = le32(p + 0x24); t->total_ms = le32(p + 0x28) * 1000; t->index = idx; t->count = cnt;
+    t->state = le32(p + 4); t->elapsed_ms = le32(p + 0x24); t->total_ms = le32(p + 0x28) * (le32(p + 0x88) ? 1000u : 1u);      /* VBR files (no bit rate): already ms */
+    t->index = idx; t->count = cnt;
     t->rate = le32(p + 0x80); t->channels = le32(p + 0x84); t->kbps = le32(p + 0x88);
     if (t->size == size && t->dirent_sector == ds) return 1;
     t->size = size; t->dirent_sector = ds; t->local_text = 0; t->file[0] = t->title[0] = t->artist[0] = t->album[0] = 0;

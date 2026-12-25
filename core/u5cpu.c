@@ -7,8 +7,17 @@ enum { EV_NONE = 0, EV_UND = 1, EV_SWI = 2, EV_PABT = 3, EV_DABT = 4, EV_IRQ = 5
        EV_WFI = 6, EV_BUSERR = 7 };
 
 #define TLB_N 1024
-typedef struct { uint32_t vtag, pbase; uint8_t *host; uint8_t perm, valid, dom, fstat; } u5tlb;
-typedef struct { uint32_t base, size; uint8_t *ptr; } u5region;
+typedef struct { uint32_t vtag, pbase; uint8_t *host; uint8_t perm, valid, dom, fstat; uint32_t pg; } u5tlb;
+typedef struct { uint32_t base, size; uint8_t *ptr; uint32_t pg; } u5region;       /* pg: number of its first 1 KiB page, counted over all regions */
+
+/* for u5fast.h */
+typedef struct { int16_t h, h2; uint8_t a, b, c, d; uint32_t imm; } u5op;           /* a decoded instruction; h == 0: not decoded yet. Kept small: a slow core's cache holds few */
+typedef struct { u5op *ops[2]; uint8_t alias; uint32_t quiet; } u5code;             /* per page: records of its ARM and Thumb code */
+typedef struct { uint32_t rtag, wtag; uintptr_t add; } u5ft;                        /* plain RAM that may be read / written at once: host address = add + va */
+typedef struct { uint32_t tag, pg; const uint8_t *host; u5op *ops[2]; } u5xt;       /* pages with code */
+#define NOTAG 0xFFFFFFFFu
+#define NOPAGE 0xFFFFFFFFu
+#define XT_N 256
 
 struct u5cpu {
     uint32_t r[16];
@@ -29,6 +38,10 @@ struct u5cpu {
     int ev; uint32_t bus_addr; int stop_req;
     uint32_t tf_status, tf_dom;          /* last translation fault */
     uint32_t exc_count[8];
+    u5ft ft[2][TLB_N]; u5xt xt[2][XT_N];                     /* [privileged] */
+    u5code *code; uint32_t npg, cur; const uint8_t *chost;   /* cur, chost: the page being run by run_fast() */
+    u5op *spare[2]; int16_t h_end; int reference;
+    uint32_t no_spsr;                                        /* what user mode reads and writes as SPSR */
 };
 
 /* ------------------------------------------------------------------ helpers */
@@ -42,21 +55,22 @@ static inline int bank_of(uint32_t mode)
 }
 static inline int is_priv(const u5cpu *s) { return s->mode != 0x10; }
 
-static void tlb_flush(u5cpu *s) { memset(s->tlb, 0, sizeof s->tlb); s->fvalid = 0; }
+static void tlb_flush(u5cpu *s) { memset(s->tlb, 0, sizeof s->tlb); memset(s->ft, 0xFF, sizeof s->ft); memset(s->xt, 0xFF, sizeof s->xt); s->fvalid = 0; }
+static void code_written(u5cpu *s, uint32_t pg, uint32_t off, uint32_t n);
 
 /* ------------------------------------------------------------------ physical memory */
-static uint8_t *phys_host(const u5cpu *s, uint32_t pa, uint32_t len)
+static uint8_t *phys_host(const u5cpu *s, uint32_t pa, uint32_t len, uint32_t *pg)
 {
     int i;
     for (i = 0; i < s->nreg; i++) {
         uint32_t off = pa - s->reg[i].base;
-        if (pa >= s->reg[i].base && off <= s->reg[i].size - len) return s->reg[i].ptr + off;
+        if (pa >= s->reg[i].base && off <= s->reg[i].size - len) { *pg = s->reg[i].pg + (off >> 10); return s->reg[i].ptr + off; }
     }
     return 0;
 }
 static int phys_rd32(const u5cpu *s, uint32_t pa, uint32_t *out)
 {
-    const uint8_t *p = phys_host(s, pa, 4);
+    uint32_t pg; const uint8_t *p = phys_host(s, pa, 4, &pg);
     if (!p) return 0;
     memcpy(out, p, 4); return 1;
 }
@@ -108,7 +122,8 @@ static u5tlb *tlb_fill(u5cpu *s, uint32_t va)
     }
     e->vtag = va >> 10; e->valid = 1; e->perm = (uint8_t)perm; e->dom = (uint8_t)dom; e->fstat = (uint8_t)fstat;
     e->pbase = pa & ~0x3FFu;
-    e->host = phys_host(s, e->pbase, 1024);
+    e->host = phys_host(s, e->pbase, 1024, &e->pg);
+    { uint32_t i = (va >> 10) & (TLB_N - 1); s->ft[0][i].rtag = s->ft[0][i].wtag = s->ft[1][i].rtag = s->ft[1][i].wtag = NOTAG; }
     return e;
 }
 static inline u5tlb *tlb_get(u5cpu *s, uint32_t va)
@@ -118,6 +133,13 @@ static inline u5tlb *tlb_get(u5cpu *s, uint32_t va)
     return tlb_fill(s, va);
 }
 
+/* remember a page of plain RAM for run_fast() */
+static inline void ft_set(u5cpu *s, const u5tlb *e, uint32_t va, int wr)
+{
+    u5ft *f = &s->ft[is_priv(s)][(va >> 10) & (TLB_N - 1)]; uint32_t tag = va >> 10; uintptr_t add = (uintptr_t)e->host - (va & ~0x3FFu);
+    if (f->add != add || (f->rtag != tag && f->wtag != tag)) { f->rtag = f->wtag = NOTAG; f->add = add; }
+    if (wr) f->wtag = tag; else f->rtag = tag;
+}
 static void data_fault(u5cpu *s, uint32_t va, uint32_t status, uint32_t dom)
 {
     s->fsr = (dom << 4) | status; s->far_ = va; s->ev = EV_DABT;
@@ -132,6 +154,7 @@ static uint32_t mrd(u5cpu *s, uint32_t va, int size)
     if (!(e->perm & (is_priv(s) ? 1 : 4))) { data_fault(s, va, e->fstat, e->dom); return 0; }
     if (e->host) {
         const uint8_t *p = e->host + off;
+        ft_set(s, e, va, 0);
         if (size == 4) { uint32_t v; memcpy(&v, p, 4); return v; }
         if (size == 2) { uint16_t v; memcpy(&v, p, 2); return v; }
         return *p;
@@ -153,6 +176,7 @@ static void mwr(u5cpu *s, uint32_t va, uint32_t v, int size)
         if (size == 4) memcpy(p, &v, 4);
         else if (size == 2) { uint16_t h = (uint16_t)v; memcpy(p, &h, 2); }
         else *p = (uint8_t)v;
+        if (s->code[e->pg].ops[0] || s->code[e->pg].ops[1]) code_written(s, e->pg, off, (uint32_t)size); else ft_set(s, e, va, 1);
     } else {
         int fail = 0;
         if (s->mmio_wr) s->mmio_wr(s->mmio_ud, e->pbase | off, v, size, &fail); else fail = 1;
@@ -222,9 +246,8 @@ static void set_cpsr_masked(u5cpu *s, uint32_t v, uint32_t fm)
 }
 static uint32_t *spsr_ptr(u5cpu *s)
 {
-    static uint32_t dummy;
     int b = bank_of(s->mode);
-    return b ? &s->b_spsr[b] : &dummy;
+    return b ? &s->b_spsr[b] : &s->no_spsr;
 }
 static uint32_t vec_base(const u5cpu *s) { return (s->sctlr & (1u << 13)) ? 0xFFFF0000u : 0; }
 
@@ -789,15 +812,19 @@ static inline int hle_hit(const u5cpu *s, uint32_t pc)
     return (s->hle_bits[k >> 3] >> (k & 7)) & 1;
 }
 
+#include "u5fast.h"
+
 int u5_run(u5cpu *s, uint64_t max)
 {
     s->stop_req = 0;
+    if (s->stop_pc == 0xFFFFFFFFu && !s->reference) return run_fast(s, max);
+    /* the reference: one instruction at a time, everything looked at anew */
     while (max && !s->stop_req) {
         uint32_t pc;
         int ev;
         if (s->irq_line && !s->imask) { take_exc(s, EV_IRQ, s->r[15] + 4); max--; s->icount++; continue; }
         pc = s->r[15];
-        if (pc == s->stop_pc) return U5_STOP_PC;
+        if (pc == s->stop_pc && pc != 0xFFFFFFFFu) return U5_STOP_PC;
         if (s->hle_cnt && s->hle && hle_hit(s, pc) && s->hle(s, pc, s->hle_ud)) { max--; s->icount++; continue; }
         max--; s->icount++;
         s->ev = 0;
@@ -819,10 +846,17 @@ int u5_run(u5cpu *s, uint64_t max)
 u5cpu *u5_new(void)
 {
     u5cpu *s = (u5cpu *)calloc(1, sizeof *s);
-    if (s) { s->stop_pc = 0xFFFFFFFFu; u5_reset(s); }
+    if (s) { s->stop_pc = 0xFFFFFFFFu; s->cur = NOPAGE; u5_reset(s); }
     return s;
 }
-void u5_free(u5cpu *s) { free(s); }
+void u5_free(u5cpu *s)
+{
+    int th; u5op *p;
+    if (!s) return;
+    s->cur = NOPAGE; code_drop_all(s);
+    for (th = 0; th < 2; th++) while ((p = s->spare[th]) != 0) { memcpy((void *)&s->spare[th], (void *)p, sizeof(void *)); free(p); }
+    free(s->code); free(s);
+}
 void u5_reset(u5cpu *s)
 {
     memset(s->r, 0, sizeof s->r);
@@ -836,15 +870,19 @@ void u5_reset(u5cpu *s)
 }
 int u5_map_ram(u5cpu *s, uint32_t base, uint32_t size, uint8_t *ptr)
 {
+    u5code *c;
     if (s->nreg >= 8 || (size & 0x3FF) || (base & 0x3FF)) return -1;
+    c = (u5code *)realloc(s->code, (s->npg + (size >> 10)) * sizeof *c); if (!c) return -1;
+    memset(c + s->npg, 0, (size >> 10) * sizeof *c); s->code = c; s->reg[s->nreg].pg = s->npg; s->npg += size >> 10;
     s->reg[s->nreg].base = base; s->reg[s->nreg].size = size; s->reg[s->nreg].ptr = ptr; s->nreg++;
     tlb_flush(s);
     return 0;
 }
 void u5_set_mmio(u5cpu *s, u5_mmio_read_fn rd, u5_mmio_write_fn wr, void *ud) { s->mmio_rd = rd; s->mmio_wr = wr; s->mmio_ud = ud; }
-void u5_set_hle(u5cpu *s, u5_hle_fn fn, void *ud) { s->hle = fn; s->hle_ud = ud; }
-void u5_hle_add(u5cpu *s, uint32_t pc) { uint32_t k = (pc >> 1) & 0xFFFF; s->hle_bits[k >> 3] |= (uint8_t)(1u << (k & 7)); s->hle_cnt++; }
-void u5_hle_clear(u5cpu *s) { memset(s->hle_bits, 0, sizeof s->hle_bits); s->hle_cnt = 0; }
+void u5_set_hle(u5cpu *s, u5_hle_fn fn, void *ud) { s->hle = fn; s->hle_ud = ud; code_drop_all(s); }
+void u5_hle_add(u5cpu *s, uint32_t pc) { uint32_t k = (pc >> 1) & 0xFFFF; s->hle_bits[k >> 3] |= (uint8_t)(1u << (k & 7)); s->hle_cnt++; code_drop_all(s); }
+void u5_hle_clear(u5cpu *s) { memset(s->hle_bits, 0, sizeof s->hle_bits); s->hle_cnt = 0; code_drop_all(s); }
+void u5_set_reference(u5cpu *s, int on) { s->reference = on; }
 void u5_set_stop_pc(u5cpu *s, uint32_t pc) { s->stop_pc = pc; }
 void u5_irq(u5cpu *s, int level) { s->irq_line = level; }
 uint64_t u5_icount(const u5cpu *s) { return s->icount; }
@@ -886,5 +924,5 @@ void u5_state_io(u5cpu *s, u5_io_fn io, void *ctx, int loading)
     F(s->cp15); F(s->irq_line); F(s->stop_pc); F(s->icount);
     F(s->bus_addr); F(s->tf_status); F(s->tf_dom); F(s->exc_count);
     #undef F
-    if (loading) { tlb_flush(s); s->ev = 0; s->stop_req = 0; }
+    if (loading) { code_drop_all(s); tlb_flush(s); s->ev = 0; s->stop_req = 0; }
 }

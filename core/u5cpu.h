@@ -38,6 +38,8 @@ U5API u5cpu  *u5_new(void);
 U5API void    u5_free(u5cpu *c);
 U5API void    u5_reset(u5cpu *c);                         /* SVC mode, ARM, IRQ/FIQ masked, MMU off */
 U5API int     u5_map_ram(u5cpu *c, uint32_t base, uint32_t size, uint8_t *ptr);   /* size: multiple of 1 KiB */
+U5API void    u5_ram_written(u5cpu *c, const uint8_t *host, uint32_t n);   /* call after changing mapped RAM from outside (DMA) */
+U5API void    u5_set_reference(u5cpu *c, int on);         /* 1 = the slow, simple interpreter only; same results (for tests) */
 U5API void    u5_set_mmio(u5cpu *c, u5_mmio_read_fn rd, u5_mmio_write_fn wr, void *ud);
 U5API void    u5_set_hle(u5cpu *c, u5_hle_fn fn, void *ud);
 U5API void    u5_hle_add(u5cpu *c, uint32_t pc);

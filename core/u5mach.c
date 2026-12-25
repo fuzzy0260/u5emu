@@ -56,10 +56,19 @@ int u5i_take_irq(u5m *m)
 }
 
 /* physical memory (regions the machine owns) */
+/* The 64 MB SDRAM window: the player's firmware never touches it, so it takes no memory until something does. */
+static int dram_need(u5m *m)
+{
+    if (m->dram) return 1;
+    m->dram = (uint8_t *)calloc(DRAM_SIZE, 1);
+    if (!m->dram) return 0;
+    if (u5_map_ram(m->cpu, DRAM_BASE, DRAM_SIZE, m->dram)) { free(m->dram); m->dram = 0; return 0; }
+    return 1;
+}
 static uint8_t *phys_ptr(const u5m *m, uint32_t pa, uint32_t n)
 {
     if (pa < RAM_LO_SIZE && n <= RAM_LO_SIZE - pa) return m->lo + pa;
-    if (pa >= DRAM_BASE && pa - DRAM_BASE < DRAM_SIZE && n <= DRAM_SIZE - (pa - DRAM_BASE)) return m->dram + (pa - DRAM_BASE);
+    if (pa >= DRAM_BASE && pa - DRAM_BASE < DRAM_SIZE && n <= DRAM_SIZE - (pa - DRAM_BASE)) return dram_need((u5m *)m) ? m->dram + (pa - DRAM_BASE) : 0;
     if (pa >= PLAIN_BASE && pa - PLAIN_BASE < PLAIN_SIZE && n <= PLAIN_SIZE - (pa - PLAIN_BASE)) return m->plain + (pa - PLAIN_BASE);
     if (pa >= MMIO_BASE && pa - MMIO_BASE < MMIO_SIZE && n <= MMIO_SIZE - (pa - MMIO_BASE)) return m->mmio + (pa - MMIO_BASE);
     if (pa >= HIVEC_BASE && n <= 0u - pa) return m->hivec + (pa - HIVEC_BASE);
@@ -75,7 +84,7 @@ int u5i_pwrite(u5m *m, uint32_t pa, const void *buf, uint32_t n)
 {
     uint8_t *p = phys_ptr(m, pa, n ? n : 1);
     if (!p) return -1;
-    memcpy(p, buf, n); return 0;
+    memcpy(p, buf, n); u5_ram_written(m->cpu, p, n); return 0;
 }
 uint32_t u5i_pread32(const u5m *m, uint32_t pa) { uint32_t v = 0; u5i_pread(m, pa, &v, 4); return v; }
 
@@ -150,6 +159,7 @@ static void fallback_write(u5m *m, uint32_t pa)
 static uint32_t mmio_read(void *ud, uint32_t pa, int size, int *fail)
 {
     u5m *m = (u5m *)ud; uint32_t a, blk, off, reg, alias, base_off, v; int d;
+    if (pa >= DRAM_BASE && pa < DRAM_BASE + DRAM_SIZE) { v = 0; if (u5i_pread(m, pa, &v, (uint32_t)size)) *fail = 1; return v; }      /* first use */
     if (pa < MMIO_BASE || pa >= MMIO_BASE + MMIO_SIZE) { *fail = 1; return 0; }
     a = pa - MMIO_BASE; blk = pa & 0xFFFFC000u; off = pa - blk; m->stat_rd++;
     d = dev_of(blk);
@@ -163,6 +173,7 @@ static uint32_t mmio_read(void *ud, uint32_t pa, int size, int *fail)
 static void mmio_write(void *ud, uint32_t pa, uint32_t val, int size, int *fail)
 {
     u5m *m = (u5m *)ud; uint32_t a, blk, off, reg, alias, base_off; int d;
+    if (pa >= DRAM_BASE && pa < DRAM_BASE + DRAM_SIZE) { if (u5i_pwrite(m, pa, &val, (uint32_t)size)) *fail = 1; return; }
     if (pa < MMIO_BASE || pa >= MMIO_BASE + MMIO_SIZE) { *fail = 1; return; }
     a = pa - MMIO_BASE; blk = pa & 0xFFFFC000u; off = pa - blk; m->stat_wr++;
     d = dev_of(blk);
@@ -503,13 +514,12 @@ u5m *u5m_new(const u5host *host)
     u5m *m = (u5m *)calloc(1, sizeof *m);
     if (!m) return 0;
     if (host) m->h = *host;
-    m->lo = (uint8_t *)calloc(RAM_LO_SIZE, 1); m->dram = (uint8_t *)calloc(DRAM_SIZE, 1);
+    m->lo = (uint8_t *)calloc(RAM_LO_SIZE, 1);
     m->hivec = (uint8_t *)calloc(HIVEC_SIZE, 1); m->plain = (uint8_t *)calloc(PLAIN_SIZE, 1); m->mmio = (uint8_t *)calloc(MMIO_SIZE, 1);
     m->cpu = u5_new();
-    if (!m->lo || !m->dram || !m->hivec || !m->plain || !m->mmio || !m->cpu) { u5m_free(m); return 0; }
+    if (!m->lo || !m->hivec || !m->plain || !m->mmio || !m->cpu) { u5m_free(m); return 0; }
     u5d_init(m);
     u5_map_ram(m->cpu, RAM_LO_BASE, RAM_LO_SIZE, m->lo);
-    u5_map_ram(m->cpu, DRAM_BASE, DRAM_SIZE, m->dram);
     u5_map_ram(m->cpu, PLAIN_BASE, PLAIN_SIZE, m->plain);
     u5_map_ram(m->cpu, HIVEC_BASE, HIVEC_SIZE, m->hivec);
     u5_set_mmio(m->cpu, mmio_read, mmio_write, m);
@@ -690,6 +700,18 @@ static void snap_mem(u5snap *S, uint8_t *mem, size_t size)
     }
 }
 
+static void snap_dram(u5m *m, u5snap *S)                     /* same format as snap_mem, without needing the memory */
+{
+    uint32_t i; uint8_t nz = 0;
+    if (S->loading) for (i = 0; i < DRAM_SIZE / 4096 && !m->dram; i++) {
+        if (S->err || S->pos + i >= S->n) { S->err = 1; return; }
+        if (S->p[S->pos + i] && !dram_need(m)) { S->err = 1; return; }
+    }
+    if (m->dram) snap_mem(S, m->dram, DRAM_SIZE);
+    else if (S->loading) S->pos += DRAM_SIZE / 4096;
+    else for (i = 0; i < DRAM_SIZE / 4096; i++) snap_io(S, &nz, 1);
+}
+
 static void snap_state(u5m *m, u5snap *S)
 {
     int d, i; uint32_t magic = SNAP_MAGIC, cnt, row; uint8_t blank[NAND_FULL];
@@ -697,7 +719,7 @@ static void snap_state(u5m *m, u5snap *S)
     magic = SNAP_MAGIC; F(magic);
     if (S->loading && magic != SNAP_MAGIC && magic != SNAP_MAGIC1) { S->err = 1; return; }
     u5_state_io(m->cpu, snap_io, S, S->loading);
-    snap_mem(S, m->lo, RAM_LO_SIZE); snap_mem(S, m->dram, DRAM_SIZE); snap_mem(S, m->hivec, HIVEC_SIZE);
+    snap_mem(S, m->lo, RAM_LO_SIZE); snap_dram(m, S); snap_mem(S, m->hivec, HIVEC_SIZE);
     snap_mem(S, m->plain, PLAIN_SIZE); snap_mem(S, m->mmio, MMIO_SIZE);
     for (d = 0; d < (magic == SNAP_MAGIC1 ? NDEV_V1 : NDEV); d++) snap_mem(S, (uint8_t *)m->r[d], 0x1000 * 4);
     F(m->t); F(m->ev); F(m->nev); F(m->seq); F(m->pending); F(m->irq_count); F(m->last_irq);

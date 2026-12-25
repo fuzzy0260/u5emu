@@ -15,7 +15,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 dll = ctypes.CDLL(os.path.join(HERE, '..', 'build', 'u5core.dll'))
 P, U32, I = ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int
 dll.u5_new.restype = P
-for n, a, r in [('u5_free', [P], None), ('u5_reset', [P], None), ('u5_map_ram', [P, U32, U32, P], I),
+for n, a, r in [('u5_free', [P], None), ('u5_reset', [P], None), ('u5_map_ram', [P, U32, U32, P], I), ('u5_ram_written', [P, P, U32], None),
                 ('u5_run', [P, ctypes.c_uint64], I), ('u5_get_reg', [P, I], U32), ('u5_set_reg', [P, I, U32], None),
                 ('u5_get_cpsr', [P], U32), ('u5_set_cpsr', [P, U32], None), ('u5_get_spsr', [P], U32),
                 ('u5_set_spsr', [P, U32], None), ('u5_exc_count', [P, I], U32), ('u5_irq', [P, I], None)]:
@@ -81,6 +81,7 @@ def run_c(ins, regs, cpsr, spsr, data):
     sz = 2 if thumb else 4
     ram[CODE:CODE + sz] = ins.to_bytes(sz, 'little')
     ram[DATA:DATA + DLEN] = data
+    dll.u5_ram_written(cpu, ctypes.addressof(ram), RAMSZ)
     dll.u5_set_cpsr(cpu, cpsr)
     dll.u5_set_spsr(cpu, spsr)
     for i in range(15): dll.u5_set_reg(cpu, i, regs[i])
